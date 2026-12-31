@@ -234,7 +234,17 @@ struct Model {
         for (int i = 0; i < 3; i++)
           a[i] = a[i] + dot(t.slope[i], z);
         auto p = probs(a);
-        ll = ll + logarithm(p[t.c]);
+        if (p[t.c].x == 0) {
+          // Relative to the mode, log p(c) = log p(k) + score(c) - score(k).
+          // A full Newton trial step can underflow even when the MAP is finite.
+          int k = 0;
+          for (int j = 1; j < 3; ++j)
+            if (a[j].x > a[k].x)
+              k = j;
+          ll = ll + logarithm(p[k]) + (a[t.c] - a[k]);
+        } else {
+          ll = ll + logarithm(p[t.c]);
+        }
         if (!grad)
           continue;
         Z mean{};

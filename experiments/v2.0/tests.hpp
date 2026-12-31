@@ -94,6 +94,9 @@ void distribution(Model &m) {
   }
 }
 void tests() {
+  Model::Likelihood extreme;
+  extreme.terms.push_back({{-400, -386, 560}, {}, 1});
+  closeTo(extreme.eval({}).x, -946);
   closeTo(reward(1, 1, 2), .9801);
   closeTo(reward(2, 1, 0), -1);
   Z a{1, 2, 3, 4}, b{};

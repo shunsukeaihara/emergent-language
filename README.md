@@ -26,6 +26,6 @@
 ## 実験
 
 - [実験 1　発話と行動で RNN を共有する](experiments/v1.0/README.md) ・ [結果と考察](experiments/v1.0/README.md#結果)
-- [実験 2　発話の生成と理解に同じ意図の表現を使う](experiments/v2.0/README.md) ・ [結果と考察](experiments/v2.0/README.md#結果)
+- [実験 2　発話の生成と理解に同じ意図の表現を使う](experiments/v2.0/README.md) ・ [学習曲線と考察](experiments/v2.0/README.md#延長実験の結果)
 
 [実験一覧](docs/HISTORY.md) ・ [実験の進め方](AGENTS.md)
