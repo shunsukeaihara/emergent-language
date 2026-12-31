@@ -91,6 +91,22 @@ void direct_tests() {
     direct::evaluate(pair,0,1,1,penalty,control,&without_self);
     check(!trace.str().empty() && with_self.str()==without_self.str() &&
           curve.str()==control.str(),"self replay changed dialogue");
+    ostringstream solo;
+    direct::evaluate_self(pair,0,1,penalty,solo);
+    auto rows=solo.str();
+    check(count(rows.begin(),rows.end(),'\n')==33,"missing self dialogue");
+    direct::Training first(13),restored(5);
+    first.wins=10;
+    first.order();
+    first.choices[0]();
+    first.choices[1]();
+    stringstream checkpoint;
+    first.save(checkpoint,"test");
+    restored.restore(checkpoint,"test",1);
+    check(first.order==restored.order && first.choices==restored.choices &&
+          first.wins==restored.wins,"training RNG or score lost");
+    for (int i:{0,1})
+        check(first.pair[i].net.w==restored.pair[i].net.w,"checkpoint lost precision");
     for (int i:{0,1})
         check(pair[i].net.w==original[i].net.w && pair[i].net.grad==Net::Params{} &&
               pair[i].all==Net::Params{} && pair[i].rewarded==Net::Params{},"evaluation trained");

@@ -495,13 +495,15 @@ struct Agent {
 using Pair=array<Agent,2>;
 
 struct Trace {
-    ostream& out;
+    ostream* out;
     Engine& self;
     int trial,initial,goal;
     size_t turn=0;
+    Response first_self{};
+    size_t first_symbols=0;
 
     void prefix(int x,const string& message) {
-        out<<trial<<','<<++turn<<','<<trial%2<<','<<initial<<','<<goal<<','<<x<<','<<message;
+        *out<<trial<<','<<++turn<<','<<trial%2<<','<<initial<<','<<goal<<','<<x<<','<<message;
     }
 };
 
@@ -512,14 +514,20 @@ Trial converse(Agent& speaker, Agent& actor, int x, int goal, Engine& voice, Eng
         return speaker.say(state,goal,{voice()},train);
     },[&](int state,const string& message){
         string writes;
-        auto [after,count]=actor.act(state,message,{hand()},train,trace ? &writes : nullptr);
+        auto [after,count]=actor.act(state,message,{hand()},train,trace && trace->out ? &writes : nullptr);
         write_count+=count;
         if (trace) {
             // Probe only: neither this result nor its random draws affect the interaction.
             string own_writes;
-            int own=speaker.act(state,message,{trace->self()},false,&own_writes).state;
-            trace->prefix(state,message);
-            trace->out<<','<<writes<<','<<after<<','<<own_writes<<','<<own<<'\n';
+            auto own=speaker.act(state,message,{trace->self()},false,trace->out ? &own_writes : nullptr);
+            if (!trace->first_symbols) {
+                trace->first_self=own;
+                trace->first_symbols=message.size();
+            }
+            if (trace->out) {
+                trace->prefix(state,message);
+                *trace->out<<','<<writes<<','<<after<<','<<own_writes<<','<<own.state<<'\n';
+            }
         }
         return after;
     });
@@ -528,9 +536,9 @@ Trial converse(Agent& speaker, Agent& actor, int x, int goal, Engine& voice, Eng
         speaker.finish(trial.reward);
         actor.finish(trial.reward);
     }
-    if (trace) {
+    if (trace && trace->out) {
         trace->prefix(result.end,"EOS");
-        trace->out<<",,"<<result.end<<",,\n";
+        *trace->out<<",,"<<result.end<<",,\n";
     }
     return trial;
 }
@@ -541,7 +549,7 @@ void evaluate(Pair& pair,int seed,int repeats,int pass,Reward reward,ostream& pr
     size_t success=0,first=0,turns=0,symbols=0,most=0,longest=0,silent=0,steps=0;
     for (int i=0;i<batch*repeats;++i) {
         int x=i/8%4,goal=i/2%4;
-        Trace trace{log ? *log : progress,self,i,x,goal};
+        Trace trace{log,self,i,x,goal};
         auto d=converse(pair[i%2],pair[1-i%2],x,goal,voice,hand,false,reward,log ? &trace : nullptr);
         if (summary) *summary<<i%2<<','<<x<<','<<goal<<','<<d.first<<','
                              <<d.end<<','<<d.turns<<','<<d.symbols<<','<<d.longest<<','<<d.steps<<','<<d.reward<<'\n';
@@ -556,6 +564,31 @@ void evaluate(Pair& pair,int seed,int repeats,int pass,Reward reward,ostream& pr
     }
     progress<<pass<<','<<batch*repeats<<','<<first<<','<<success<<','<<silent<<','
             <<turns<<','<<symbols<<','<<most<<','<<longest<<','<<steps<<endl;
+}
+
+// Reproduce the original paired first utterance and self response. Only the
+// speaker's own resulting state is fed back into the rest of its dialogue.
+void evaluate_self(Pair& pair,int seed,int repeats,Reward reward,ostream& out) {
+    Engine voice(1000ULL+seed),hand(2000ULL+seed),self(3000ULL+seed);
+    Engine next_voice(7000ULL+seed),next_hand(8000ULL+seed);
+    out<<setprecision(17)<<"role,x,g,first,end,turns,steps,reward\n";
+    for (int i=0;i<batch*repeats;++i) {
+        int x=i/8%4,goal=i/2%4;
+        auto& speaker=pair[i%2];
+        Trace trace{nullptr,self,i,x,goal};
+        converse(speaker,pair[1-i%2],x,goal,voice,hand,false,reward,&trace);
+        int first=x,end=x;
+        size_t turns=0,steps=0;
+        if (trace.first_symbols) {
+            first=trace.first_self.state;
+            auto rest=converse(speaker,speaker,first,goal,next_voice,next_hand,false,reward);
+            end=rest.end;
+            turns=1+rest.turns;
+            steps=trace.first_symbols+trace.first_self.writes+rest.steps;
+        }
+        out<<i%2<<','<<x<<','<<goal<<','<<first<<','<<end<<','<<turns<<','<<steps<<','
+           <<(end==goal ? pow(reward.gamma,steps) : reward.failure)<<'\n';
+    }
 }
 
 // Between balanced passes SGD has no pending gradients or optimizer state.
@@ -588,13 +621,24 @@ struct Training {
 };
 
 void run(const string& name,int seed,int passes,int repeats,double lr,Reward reward,
-         const string& config,int from) {
+         const string& config,int from,bool self_dialogue) {
     Training training(seed);
     auto& [pair,order,choices,total]=training;
     auto key=[&](int t) { return config+"_seed"+to_string(seed)+"_at"+to_string(t); };
-    if (from>0) {
-        ifstream in("checkpoints/"+key(from)+".txt");
-        training.restore(in,key(from),from);
+    int start=self_dialogue ? passes : from;
+    if (start>0) {
+        ifstream in("checkpoints/"+key(start)+".txt");
+        training.restore(in,key(start),start);
+    }
+    if (self_dialogue) {
+        string path="raw/self-"+name+".csv";
+        ofstream out;
+        out.exceptions(ios::failbit|ios::badbit);
+        out.open(path+".partial");
+        evaluate_self(pair,seed,repeats,reward,out);
+        out.close();
+        filesystem::rename(path+".partial",path);
+        return;
     }
     const string curve="raw/progress-"+name+".csv";
     ofstream progress;

@@ -15,6 +15,9 @@ settings=(
 if [[ -n ${FROM_PASS:-} ]]; then
     settings+=(--from-pass "$FROM_PASS")
 fi
+if [[ ${SELF_DIALOGUE:-0} == 1 ]]; then
+    settings+=(--self-dialogue)
+fi
 seeds=({0..29})
 
 case "${1:-}" in
@@ -40,7 +43,9 @@ run_seed() {
     local cmd=(./build/experiment "${settings[@]}" --seed "$seed")
     printf 'start cpu=%s %s\n' "${CPU_SECONDS:-unlimited}" "${cmd[*]}" >>raw/runs.log
     local child elapsed trace="raw/training-lr${LR//\//_}-gamma${GAMMA//\//_}-failure${FAILURE_REWARD//\//_}${FROM_PASS:+-from$FROM_PASS}-passes${PASSES//\//_}-seed${seed}.log"
-    if [[ -z ${FROM_PASS:-} || ${TRACE:-0} == 1 ]]; then
+    if [[ ${SELF_DIALOGUE:-0} == 1 ]]; then
+        trace=${trace/training/self}
+    elif [[ -z ${FROM_PASS:-} || ${TRACE:-0} == 1 ]]; then
         export DIALOGUE_TRACE=1
     fi
     "${cmd[@]}" 2>"$trace" &

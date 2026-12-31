@@ -372,6 +372,7 @@ void diagnose(const string& name, int seed, bool shared) {
 void usage(ostream& out) {
     out << "One run: experiment --model direct --lr RATE [--gamma RATE] [--failure-reward VALUE] --seed N --passes N --repeats N\n"
         << "With --from-pass N, resume from N (0 starts fresh), evaluate and save at --passes.\n"
+        << "With --self-dialogue, evaluate only, using the checkpoint at --passes.\n"
         << "Direct: one recurrent core per agent and separate speech/action outputs.\n"
         << "Success reward: gamma^(symbols + writes), 0 < gamma <= 1 (default 1).\n"
         << "Failure reward: fixed nonpositive value (default 0), independent of time.\n"
@@ -421,7 +422,7 @@ struct Arguments {
     Arguments(int argc, char** argv) {
         for (int i=1;i<argc;++i) {
             string key=argv[i], value;
-            if (key!="--legacy" && key!="--diagnose" &&
+            if (key!="--legacy" && key!="--diagnose" && key!="--self-dialogue" &&
                 key!="--suppress-utterance" && key!="--suppress-interpretation") {
                 if (++i==argc || string(argv[i]).rfind("--",0)==0)
                     throw invalid_argument("missing value for "+key);
@@ -479,6 +480,8 @@ int main(int argc, char** argv) try {
             if (failure>0) throw invalid_argument("expected --failure-reward <= 0");
         }
         int from=args.options.count("--from-pass") ? number<int>(args.take("--from-pass")) : -1;
+        bool self=args.flag("--self-dialogue");
+        if (self && from>=0) throw invalid_argument("cannot resume in evaluation mode");
         if (from>=passes) throw invalid_argument("--from-pass must precede --passes");
         args.done();
         // Keep the original filenames for the zero-reward control.
@@ -488,7 +491,7 @@ int main(int argc, char** argv) try {
         name+=(from<0 ? "" : "_from"+to_string(from))
             +"_passes"+to_string(passes)+"_repeats"+to_string(repeats);
         filesystem::create_directories("raw");
-        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr,{gamma,failure},config,from);
+        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr,{gamma,failure},config,from,self);
     } else if (model=="grounded") {
         int passes=args.count("--passes"), repeats=args.count("--repeats");
         grounded::Settings settings{rate(args.take("--language-lr")), rate(args.take("--motor-lr")),
