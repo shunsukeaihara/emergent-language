@@ -234,6 +234,108 @@ def grounded_rows(confirm):
     return [r for group in groups.values() for r in group] + held_out
 
 
+def read_turns(path, totals=None):
+    """Check each observed write and the final silence against the trial log."""
+    trials = defaultdict(list)
+    with path.open() as f:
+        for r in csv.DictReader(f):
+            trial = int(r["trial"])
+            rows = trials[trial]
+            before = rows[-1]["after"] if rows else r["initial"]
+            if (int(r["turn"]) != len(rows)+1 or r["before"] != before or
+                    (rows and rows[-1]["message"] == "EOS") or
+                    (int(r["role"]), int(r["initial"]), int(r["goal"])) !=
+                    (trial % 2, trial // 8 % 4, trial // 2 % 4)):
+                raise ValueError(f"{path}: broken sequence at {trial}")
+            if r["message"] == "EOS" and (r["guess"] or r["writes"]):
+                raise ValueError(f"{path}: action after silence at {trial}")
+            if replay(int(before), r["writes"])[0] != int(r["after"]):
+                raise ValueError(f"{path}: write mismatch at {trial}")
+            rows.append(r)
+    if set(trials) != set(range(32*160)):
+        raise ValueError(f"{path}: missing trials")
+    for trial, rows in trials.items():
+        if rows[-1]["message"] != "EOS":
+            raise ValueError(f"{path}: missing EOS at {trial}")
+        if totals is not None:
+            lengths = [len(r["message"]) for r in rows[:-1]]
+            expected = [int(totals[trial][k]) for k in ("first", "end", "turns", "symbols", "longest")]
+            if expected != [int(rows[0]["after"]), int(rows[-1]["after"]), len(lengths),
+                            sum(lengths), max(lengths, default=0)]:
+                raise ValueError(f"{path}: evaluation mismatch at {trial}")
+    return trials
+
+
+def route(rows, until_goal=False):
+    path = []
+    for r in rows[:-1]:
+        if until_goal and r["before"] == r["goal"]:
+            break
+        path.append((r["message"], r["after"]))
+    return tuple(path)
+
+
+def modal_routes(trials, until_goal=False):
+    counts = defaultdict(Counter)
+    for rows in trials.values():
+        r = rows[0]
+        counts[r["initial"], r["goal"], r["role"]][route(rows, until_goal)] += 1
+    return {k: {path for path, n in c.items() if n == max(c.values())} for k, c in counts.items()}
+
+
+def bits(value):
+    return format(int(value), "02b")
+
+
+def describe_turn(r):
+    if r["message"] == "EOS":
+        return "EOS"
+    actions = "→".join(("左0", "左1", "右0", "右1")[int(a)] for a in r["writes"])
+    return f'{r["message"]}（推定{bits(r["guess"])}、{actions or "書き込みなし"}）→{bits(r["after"])}'
+
+
+def report_turns(path, totals):
+    trials = read_turns(path, totals)
+    final = [modal_routes(trials, stop) for stop in (False, True)]
+    for snapshot in sorted(path.parent.glob(path.stem+"-*.csv")):
+        sample = read_turns(snapshot)
+        changes = []
+        for stop, ref in zip((False, True), final):
+            modes = modal_routes(sample, stop)
+            changes.append(sum(modes[k] != ref[k] for k in ref))
+        print(snapshot.stem, "different modes (full, to goal)", *changes,
+              "longest conversation", max(len(t)-1 for t in sample.values()))
+
+    groups = defaultdict(list)
+    retries = Counter()
+    detail = path.with_name(path.name.replace("turns-", "observations-"))
+    with detail.open("w", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(["試行ID", "指示者→行動者", "初期", "目標", "初回後", "最終", "発話数", "対話と操作"])
+        for trial, rows in trials.items():
+            first = rows[0]
+            x, g = first["initial"], first["goal"]
+            groups[x, g].append(rows)
+            if len(rows) > 2 and first["after"] != g:
+                retries[first["after"] != x, first["message"] != rows[1]["message"],
+                        rows[1]["after"] == g, first["after"]] += 1
+            writer.writerow([trial, ("甲→乙", "乙→甲")[int(first["role"])],
+                             *map(bits, (x, g, first["after"], rows[-1]["after"])),
+                             len(rows)-1, " ／ ".join(map(describe_turn, rows))])
+    for (x, g), group in sorted(groups.items()):
+        path_mode, n = Counter(map(route, group)).most_common(1)[0]
+        print(bits(x), bits(g), "first", sum(t[0]["after"] == g for t in group),
+              "final", sum(t[-1]["after"] == g for t in group), "modal", n,
+              " / ".join(m+"→"+bits(y) for m, y in path_mode) or "EOS")
+    print("retries", sum(retries.values()),
+          "same message", sum(n for (_, changed, _, _), n in retries.items() if not changed),
+          "reached on second", sum(n for (_, _, reached, _), n in retries.items() if reached))
+    for (moved, changed, reached, state), count in retries.most_common():
+        print(bits(state), "moved" if moved else "unchanged", "new" if changed else "same",
+              "reached" if reached else "missed", count)
+    print("failed trials", [i for i, t in trials.items() if t[-1]["after"] != t[0]["goal"]])
+
+
 def summarize_dialogue(path):
     with path.open() as f:
         rows = list(csv.DictReader(f))
@@ -254,6 +356,11 @@ def summarize_dialogue(path):
               "final", sum(r["end"] == r["g"] for r in data),
               "multiple", sum(t > 1 for t in turns),
               "max turns", max(turns), "max length", max(int(r["longest"]) for r in data))
+
+
+    trace = path.with_name(path.name.replace("dialogue-", "turns-"))
+    if trace.exists():
+        report_turns(trace, [r for r in rows if r["phase"] == "1"])
 
 
 def main():
