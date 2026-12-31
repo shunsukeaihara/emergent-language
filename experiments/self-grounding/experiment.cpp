@@ -1,0 +1,192 @@
+#include "../utterance-use/rnn.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <string>
+
+using namespace std;
+using Language = Network<6,7>;
+constexpr double rate=1.0/5;
+constexpr int trials=32*3100;
+double bit(int x,int mask) { return (x&mask) ? 1 : -1; }
+int change(int x,int a) {
+    int mask = a<2 ? 2 : 1;
+    return a&1 ? x|mask : x&~mask;
+}
+
+template<size_t N>
+int draw(const array<double,N>& p, Stream& rng, bool greedy) {
+    if (greedy) return max_element(p.begin(),p.end())-p.begin();
+    return sample(p,rng);
+}
+
+struct Motor {
+    array<Vec<5>,5> w{};
+    Vec<5> input(int x,int target) const {
+        return {bit(x,2), bit(x,1), bit(target,2), bit(target,1), 1};
+    }
+    Vec<5> probabilities(int x,int target) const {
+        Vec<5> p;
+        auto u=input(x,target);
+        for (int i=0;i<5;++i) p[i]=inner_product(u.begin(),u.end(),w[i].begin(),0.);
+        double top=*max_element(p.begin(),p.end()), total=0;
+        for (double& v:p) total+=(v=exp(v-top));
+        for (double& v:p) v/=total;
+        return p;
+    }
+    void observe(int x,int y,int a) {
+        if (x==y && a!=4) return;
+        auto u=input(x,y), p=probabilities(x,y);
+        for (int i=0;i<5;++i) for (int j=0;j<5;++j)
+            w[i][j]+=rate*((i==a)-p[i])*u[j];
+    }
+    int act(int x,int target,Stream rng,bool learn,bool greedy=false) {
+        bool seen[4]={};
+        while (true) {
+            if (greedy && seen[x]) return -1;
+            seen[x]=true;
+            int a=draw(probabilities(x,target),rng,greedy);
+            int y=a==4 ? x : change(x,a);
+            if (learn) observe(x,y,a);
+            if (a==4) return x;
+            x=y;
+        }
+    }
+};
+
+struct Agent {
+    Language net;
+    Motor motor;
+    void init(Engine& rng) {
+        net.init(rng);
+        double limit=sqrt(6./9);
+        uniform_real_distribution<double> dist(-limit,limit);
+        for (auto& row:motor.w) for (int i=0;i<4;++i) row[i]=dist(rng);
+    }
+    static void symbol(Language::Run& r,char c) {
+        r.push({0,0,0,0,double(c=='a'),double(c=='b')});
+    }
+
+    string say(int x,int target,Stream rng,bool greedy=false,const string& replay="") {
+        Language::Run r(net,!replay.empty());
+        r.push({bit(x,2),bit(x,1),bit(target,2),bit(target,1),0,0});
+        string m;
+        for (int i=0;i<2;++i) {
+            auto p=r.probabilities(2+i);
+            int a=replay.empty() ? (greedy ? int(max_element(p.begin(),p.end())-p.begin())
+                                          : sample(p,rng,2+i))
+                                 : (int(replay.size())==i ? 2 : replay[i]-'a');
+            r.choose(p,a);
+            if (a==2) break;
+            m+=char('a'+a);
+            symbol(r,m.back());
+        }
+        if (r.training) r.backward(-1);
+        return m;
+    }
+
+    Vec<4> hear(int x,const string& m,int outcome=-1,bool success=false) {
+        Language::Run r(net,outcome>=0);
+        r.push({bit(x,2),bit(x,1),0,0,0,0});
+        for (char c:m) symbol(r,c);
+        // Only the four interpretation logits are active here.
+        Vec<4> logits{};
+        for (int i=0;i<4;++i) {
+            int k=i+3;
+            logits[i]=net.w[Language::C+k]+inner_product(
+                r.h.begin(),r.h.end(),net.w.begin()+Language::V+4*k,0.);
+        }
+        auto softmax=[&](int omit) {
+            Vec<4> p=logits;
+            if (omit>=0) p[omit]=-INFINITY;
+            double top=*max_element(p.begin(),p.end()), total=0;
+            for (double& v:p) total+=(v=exp(v-top));
+            for (double& v:p) v/=total;
+            return p;
+        };
+        auto p=softmax(-1);
+        if (r.training) {
+            // -log(1-p[y]) = logsumexp(all) - logsumexp(all except y).
+            Vec<4> label{};
+            if (success) label[outcome]=1;
+            else label=softmax(outcome);
+            for (int i=0;i<4;++i) r.tape.back().score[i+3]=p[i]-label[i];
+            r.backward(1);
+        }
+        return p;
+    }
+
+    void update(int x,int y,const string& msg,bool success,bool negative) {
+        if (!success && !negative) return;
+        if (success) say(x,y,{0},false,msg);
+        hear(x,msg,y,success);
+        for (size_t j=0;j<net.w.size();++j) {
+            net.w[j]-=rate*net.grad[j];
+            net.grad[j]=0;
+            if (!isfinite(net.w[j])) throw runtime_error("nonfinite weights");
+        }
+    }
+};
+
+using Pair=array<Agent,2>;
+void evaluate(Pair& agents,int seed,int phase,ostream& out) {
+    Engine rng(1000+seed+phase*100);
+    for (int i=0;i<32*(phase==2?1:160);++i) {
+        bool greedy=phase==2;
+        int x=i/8%4, g=i/2%4;
+        auto& a=agents[i%2];
+        auto& b=agents[1-i%2];
+        auto m=a.say(x,g,{rng()},greedy);
+        Stream listener{rng()};
+        int u=draw(b.hear(x,m),listener,greedy);
+        int y=b.motor.act(x,u,{rng()},false,greedy);
+        int self=a.motor.act(x,g,{rng()},false,greedy);
+        auto echo=b.say(x,u,{rng()},greedy);
+        int v=draw(a.hear(x,echo),listener,greedy);
+        int back=a.motor.act(x,v,{rng()},false,greedy);
+        out<<phase<<','<<i%2<<','<<x<<','<<g<<','<<m<<','<<u<<','<<y<<','
+           <<self<<','<<echo<<','<<back<<'\n';
+    }
+}
+
+void run(int seed,bool negative) {
+    string name=string(negative?"N":"P")+to_string(seed);
+    ofstream out;
+    out.exceptions(ios::failbit|ios::badbit);
+    out.open("raw/"+name+".csv");
+    out<<"phase,role,x,g,msg,guess,end,self,echo,back\n";
+    Engine init(seed),order(4000+seed), choices[2]={Engine(5000+seed),Engine(6000+seed)};
+    Pair pair;
+    for (auto& a:pair) a.init(init);
+    evaluate(pair,seed,0,out);
+    int wins=0;
+    for (int t=0;t<trials/32;++t) {
+        int task[2][16];
+        for (auto& row:task) {
+            iota(begin(row),end(row),0);
+            shuffle(begin(row),end(row),order);
+        }
+        for (int i=0;i<32;++i) {
+            auto& a=pair[i%2];
+            auto& b=pair[1-i%2];
+            int j=task[i%2][i/2],x=j/4,g=j%4;
+            auto m=a.say(x,g,{choices[i%2]()});
+            Stream listener{choices[1-i%2]()};
+            int u=sample(b.hear(x,m),listener);
+            int y=b.motor.act(x,u,{choices[1-i%2]()},true);
+            wins+=y==g;
+            for (auto& agent:pair) agent.update(x,y,m,y==g,negative);
+        }
+    }
+    evaluate(pair,seed,1,out);
+    evaluate(pair,seed,2,out);
+    out.close();
+    cout<<name<<" training "<<wins<<"/"<<trials<<endl;
+}
+
+int main(int argc,char** argv) {
+    filesystem::create_directories("raw");
+    for (int s=0;s<(argc==2 ? stoi(argv[1]) : 30);++s)
+        for (bool negative:{false,true}) run(s,negative);
+}
