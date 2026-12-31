@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from summarize_curves import METHODS, POINTS, parse
+from summarize_curves import LIMITS, METHODS, POINTS, parse
 
 
 def run(model, *options, valid=True):
@@ -23,6 +23,15 @@ def test():
         line.split()[2:4] + line.split()[5:] for line in short if line.startswith('round 35 '))]
     assert one[-10].split()[:8] == two[-10].split()[:8]
     assert one[-9:-1] == two[-9:-1]
+    for invalid in [['--max-message', '-1'], ['--max-time', '0', '--max-time', '1'],
+                    ['--max-time'], ['--unknown', '1']]:
+        run(METHODS[0], *invalid, '--curve', '1', valid=False)
+    disabled = run(METHODS[0], '--max-time', '0', '--max-message', '0', '--curve', '35')
+    assert disabled[1].split()[:-1] == one[1].split()[:-1] and disabled[2:-1] == one[2:-1]
+    for flag, col in [('--max-message', 1), ('--max-time', 2)]:
+        limited = run(METHODS[0], flag, '1', '--curve', '1')
+        cuts = limited[2].split()
+        assert cuts[0] == 'cuts' and int(cuts[col]) > 0 and int(cuts[3-col]) == 0
     # Expand one evaluation into a synthetic log to exercise the record checks.
     with TemporaryDirectory() as directory:
         path = Path(directory)/'test.txt'
@@ -40,6 +49,25 @@ def test():
             except (ValueError, RuntimeError):
                 continue
             raise AssertionError('incomplete evaluation accepted')
+        # Include both types of failures and reject an impossible success count.
+        limited = [' '.join([*config[:9], *LIMITS, *config[9:]])]
+        for line in lines[1:]:
+            if line.startswith('point '):
+                limited.extend([line, 'cuts 0 0'])
+            elif line.startswith('eval '):
+                limited.append(line+' 1 1')
+            else:
+                limited.append(line)
+        path.write_text('\n'.join(limited))
+        assert len(list(parse(path, METHODS[0], 7, limited=True))) == len(POINTS)
+        limited[3] = limited[3].rsplit(' ', 2)[0]+' 1920 0'
+        path.write_text('\n'.join(limited))
+        try:
+            list(parse(path, METHODS[0], 7, limited=True))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('failures included in successes')
     print('Checkpoint isolation, short-run equivalence, argument and record checks OK')
 
 

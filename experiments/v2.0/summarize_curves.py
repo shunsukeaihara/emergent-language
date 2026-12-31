@@ -2,6 +2,7 @@
 import csv
 import hashlib
 import math
+import argparse
 from itertools import product
 from pathlib import Path
 from statistics import mean, stdev
@@ -14,10 +15,16 @@ METHODS = MODELS[:6]
 BRANCHES = ('other', 'self')
 
 
-def parse(path, model, seed, interrupted=False):
+LIMITS = ['--max-message', '16', '--max-time', '64']
+CUT_FIELDS = ['message_cuts', 'dialogue_cuts']
+
+
+def parse(path, model, seed, interrupted=False, limited=False):
     lines = iter(path.read_text().splitlines())
     config = ['config', *model.split('_'), '1', '2', '1', '0', str(seed),
-              '--curve', *map(str, POINTS)]
+              *(LIMITS if limited else []), '--curve', *map(str, POINTS)]
+    fields = FIELDS + CUT_FIELDS if limited else FIELDS
+    last_cuts = (0, 0)
     require(next(lines).split() == config, path)
     previous = total = 0
     for point in POINTS:
@@ -42,6 +49,23 @@ def parse(path, model, seed, interrupted=False):
                    grad_rms=math.sqrt(float(g)/(2*steps)),
                    update_rms=math.sqrt(float(u)/(2*steps)),
                    displacement=math.sqrt(float(d)/2))
+        if limited:
+            tag, *counts = next(lines).split()
+            cuts = tuple(map(int, counts))
+            require(tag == 'cuts' and len(cuts) == 2 and
+                    all(a >= b for a, b in zip(cuts, last_cuts)) and
+                    sum(cuts) + int(wins) <= int(trials) and
+                    total <= 64*int(trials), path)
+            row.update(zip(CUT_FIELDS, cuts))
+            # Dialogue cuts may occur mid-utterance or during the response.
+            # The log does not distinguish them. Bound the mean instead of
+            # assigning the partial prefix to a completed utterance.
+            attempts = int(messages) + cuts[0] - last_cuts[0]
+            possible = attempts + cuts[1] - last_cuts[1]
+            row['length_min'] = int(symbols)/possible if possible else None
+            row['length_max'] = int(symbols)/attempts if attempts else None
+            row['length'] = row['length_min'] if attempts == possible else None
+            last_cuts = cuts
         for matched, branch in product(range(2), BRANCHES):
             prefix = ('matched_' if matched else '') + branch + '_'
             for i in range(2):
@@ -49,8 +73,15 @@ def parse(path, model, seed, interrupted=False):
                 require(label == 'eval' and list(map(int, [same, own, speaker, partner]))
                         == [matched, BRANCHES.index(branch), i, 1-i], path)
                 require(int(values[0]) == (640 if matched else 1920), path)
-                for k, value in zip(FIELDS, values, strict=True):
-                    row[prefix+k] = row.get(prefix+k, 0) + int(value)
+                counts = dict(zip(fields, map(int, values), strict=True))
+                require(min(counts.values()) >= 0, path)
+                if limited:
+                    n = counts['n']
+                    failed = sum(counts[k] for k in CUT_FIELDS)
+                    require(counts['fast'] <= counts['last'] <= n-failed and
+                            counts['dialogue_cuts']*64 <= counts['time'] <= n*64, path)
+                for k, value in counts.items():
+                    row[prefix+k] = row.get(prefix+k, 0) + value
             for name, field in [('rate', 'last'), ('fast_rate', 'fast'),
                                 ('first_rate', 'first'), ('mean_time', 'time')]:
                 row[prefix+name] = row[prefix+field]/row[prefix+'n']
@@ -61,28 +92,29 @@ def parse(path, model, seed, interrupted=False):
     require(not interrupted and next(lines).split()[:2] == ['end', 'curve'] and not list(lines), path)
 
 
-def collect():
+def collect(limited=False):
+    root = Path("raw/limited") if limited else ROOT
     # The published runs predate the fallback for underflow in a MAP trial.
-    version = ROOT/'version'
+    version = root/'version'
     published = 'fc616b43838ff452c53e071df031779f37b49b1710577ca25e33174e792dc654'
-    if hashlib.sha256(version.read_bytes()).hexdigest() != published:
+    if limited or hashlib.sha256(version.read_bytes()).hexdigest() != published:
         for line in version.read_text().splitlines():
             digest, file = line.split()
             require(hashlib.sha256(Path(file).read_bytes()).hexdigest() == digest, file)
     with open('results.csv') as source:
         original = {v['run']: v for v in csv.DictReader(source)}
     data = {}
-    require(len(list(ROOT.glob('*.txt'))) == len(SEEDS)*len(METHODS), ROOT)
+    require(len(list(root.glob('*.txt'))) == len(SEEDS)*len(METHODS), root)
     for m, seed in product(METHODS, SEEDS):
         key = f'{m}_1_2_1_0_{seed}'
-        error = (ROOT/(key+'.txt.err')).read_text().strip()
+        error = (root/(key+'.txt.err')).read_text().strip()
         if error:
             print('Interrupted:', key, error)
-        for r in parse(ROOT/(key+'.txt'), m, seed, bool(error)):
+        for r in parse(root/(key+'.txt'), m, seed, bool(error), limited):
             r['interrupted'] = error
             data[m, seed, r['rounds']] = r
             old = original[key]
-            if r['rounds'] == int(old['rounds']):
+            if not limited and r['rounds'] == int(old['rounds']):
                 for a, b in [('train_time', 'time'), ('train_wins', 'wins'),
                              ('train_return', 'reward'), ('grad_sq', 'grad_sq'),
                              ('update_sq', 'delta_sq')]:
@@ -102,7 +134,7 @@ def collect():
     return data
 
 
-def summarize(data):
+def summarize(data, limited=False):
     summary = []
     for m, t in product(METHODS, POINTS):
         group = [data[m, s, t] for s in SEEDS if (m, s, t) in data
@@ -116,13 +148,59 @@ def summarize(data):
                       'self_change', 'other_vs_control', 'self_vs_control',
                       'other_first_rate', 'self_first_rate', 'other_fast_rate', 'self_fast_rate',
                       'other_mean_time', 'self_mean_time']:
+            if limited and field == 'length':
+                continue
             values = [v[field] for v in group if v[field] is not None]
             for fn in (mean, stdev):
                 row[field+'_'+fn.__name__] = fn(values) if len(values) >= (1 if fn == mean else 2) else None
+        if limited:
+            for k in CUT_FIELDS + [b+'_'+k for b in BRANCHES for k in CUT_FIELDS]:
+                row[k] = sum(v[k] for v in group)
         summary.append(row)
-    write('curve_summary.csv', summary)
-    write('curves.csv', list(data.values()))
+    write('limited_summary.csv' if limited else 'curve_summary.csv', summary)
+    write('limited.csv' if limited else 'curves.csv', list(data.values()))
+
+
+def compare_limits(data):
+    # Pair only complete trajectories from the published unlimited experiment.
+    baseline = Path('curves.csv')
+    require(hashlib.sha256(baseline.read_bytes()).hexdigest() ==
+            '90effaaa156285a7eeb14d030bde8509860c006bc8f5fe6e653af338a30413fb', baseline)
+    with baseline.open() as source:
+        old = {(r['model'], int(r['seed']), int(r['rounds'])): r
+               for r in csv.DictReader(source) if not r['interrupted']}
+    pairs = []
+    for key, r in data.items():
+        if r['interrupted'] or key not in old:
+            continue
+        before = old[key]
+        row = dict(zip(('model', 'seed', 'rounds'), key))
+        improved = True
+        for branch in BRANCHES:
+            for metric in ('last', 'fast', 'first', 'time'):
+                field = branch+'_'+metric
+                delta = r[field]-int(before[field])
+                row[field] = delta / r[branch+'_n']
+                if metric == 'last':
+                    improved &= delta >= -192
+                if metric == 'fast':
+                    improved &= delta >= 192
+        row['improved'] = int(improved)
+        pairs.append(row)
+    write('limited_pairs.csv', pairs)
+    final = [r for r in pairs if r['rounds'] == POINTS[-1]]
+    print('Improved:', sum(r['improved'] for r in final), 'of', len(final))
+    for branch, field in product(BRANCHES, ('last', 'fast', 'time')):
+        k = branch+'_'+field
+        values = [r[k] for r in final]
+        print(k, mean(values), stdev(values))
 
 
 if __name__ == '__main__':
-    summarize(collect())
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--limited', action='store_true')
+    limited = parser.parse_args().limited
+    data = collect(limited)
+    if limited:
+        compare_limits(data)
+    summarize(data, limited)
