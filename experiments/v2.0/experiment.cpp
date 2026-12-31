@@ -6,7 +6,25 @@ int number(string s) {
   check(n == s.size());
   return v;
 }
-void curve(Config c, const vector<int> &points, bool trace, bool counts) {
+void evaluateDirect(Simulation &frozen) {
+  for (int i = 0; i < frozen.c.n; i++) {
+    Random rng(frozen.key(7 + i));
+    for (int x = 0; x < 4; x++)
+      for (int g = 0; g < 4; g++) {
+        int success = 0;
+        long writes = 0;
+        for (int k = 0; k < 160; k++) {
+          int w = 0;
+          success += frozen.respond(i, x, {}, rng, w, nullptr, nullptr, g) == g;
+          writes += w;
+        }
+        cout << "direct " << i << " " << x << " " << g << " 160 " << success
+             << " " << writes << '\n';
+      }
+  }
+}
+void curve(Config c, const vector<int> &points, bool trace, bool counts,
+           bool direct) {
   Simulation train(c);
   int round = 0;
   for (int target : points) {
@@ -30,6 +48,8 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts) {
     }
     frozen.evaluate(160, false, false,
                     trace && target == points.back() ? &cout : nullptr);
+    if (direct && target == points.back())
+      evaluateDirect(frozen);
     cout << "point " << round << " " << train.trials << " " << train.total
          << " " << train.wins << " " << train.returns << " " << train.gradSq
          << " " << train.updateSq << " " << train.returns - returns << " "
@@ -72,9 +92,14 @@ int main(int argc, char **argv) try {
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
   int arg = 9;
-  bool message = false, time = false, trace = false, counts = false;
+  bool message = false, time = false, trace = false, counts = false,
+       direct = false;
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
+    if (flag == "--direct-final" && !direct) {
+      direct = true;
+      continue;
+    }
     if (flag == "--counts" && !counts) {
       counts = true;
       continue;
@@ -110,7 +135,7 @@ int main(int argc, char **argv) try {
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);
     }
-    curve(c, points, trace, counts);
+    curve(c, points, trace, counts, direct);
     return 0;
   }
   Simulation s(c);
