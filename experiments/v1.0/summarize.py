@@ -102,7 +102,15 @@ def inspect(name, checkpoint, detail):
     ).split(), 0)
     detail_path = RAW / f"observations-{suffix}"
     stream = detail_path.open("w", encoding="utf-8-sig") if detail else nullcontext()
-    with (RAW / f"dialogue-{suffix}").open() as f, stream as output:
+    solo = RAW / ("self-" + re.sub(r"_from[0-9]+_", "_", name) + ".csv")
+    paired = "_from" in name and solo.exists() and not solo.with_suffix(".csv.partial").exists()
+    if paired:
+        stats.update(self_success=0, self_mismatch_success=0, self_mismatch_turns=0, self_max_turns=0)
+    if "_from" in name:
+        stats["mismatch_turns"] = 0
+    with (RAW / f"dialogue-{suffix}").open() as f, stream as output, (
+            solo.open() if paired else nullcontext()) as own:
+        self_rows = csv.DictReader(own) if own else None
         if detail:
             writer = csv.writer(output)
             writer.writerow(["試行ID", "指示者→行動者", "初期", "目標", "初回後", "最終", "発話数",
@@ -125,6 +133,24 @@ def inspect(name, checkpoint, detail):
                 raise ValueError(f"{suffix}: clock or reward mismatch at {i}")
             stats["steps"] += steps
             stats["reward_sum"] += reward
+            if "mismatch_turns" in stats and initial != goal:
+                stats["mismatch_turns"] += len(turns)
+            if paired:
+                row = next(self_rows, None)
+                expected = [role, initial, goal, first["self_after"] if turns else initial]
+                if not row or [row[k] for k in ("role", "x", "g", "first")] != expected:
+                    raise ValueError(f"{solo}: unmatched first response at {i}")
+                n, duration = int(row["turns"]), int(row["steps"])
+                hit = row["end"] == goal
+                if (n < 0 or duration < n or bool(n) != bool(turns) or
+                        (n <= 1 and row["end"] != row["first"]) or
+                        not math.isclose(float(row["reward"]), gamma ** duration if hit else failure, rel_tol=1e-13)):
+                    raise ValueError(f"{solo}: invalid self dialogue at {i}")
+                stats["self_success"] += hit
+                if initial != goal:
+                    stats["self_mismatch_success"] += hit
+                    stats["self_mismatch_turns"] += n
+                    stats["self_max_turns"] = max(stats["self_max_turns"], n)
             stats["mismatch"] += initial != goal
             if initial != goal and end == goal:
                 stats["mismatch_success"] += 1
@@ -169,6 +195,8 @@ def inspect(name, checkpoint, detail):
                                  " ／ ".join(map(describe_turn, sequence)),
                                  " ／ ".join(bits(r["self_after"]) for r in turns), steps, reward])
                 routes[initial, goal, who][tuple((r["message"], r["after"]) for r in turns)] += 1
+        if paired and next(self_rows, None) is not None:
+            raise ValueError(f"{solo}: unexpected extra trials")
     # Every role, initial state and goal occurs exactly once per 32 evaluations.
     stats["always_silent"] = sum(n == checkpoint["trials"] // 32 for n in silences.values())
     if stats["probes"] + stats["wrong_silence"] != stats["mismatch"]:
@@ -203,7 +231,7 @@ def checkpoints(settings, seed, passes, repeats):
     with path.open() as f:
         rows = [{k: int(v) for k, v in r.items()} for r in csv.DictReader(f)]
     times = [r["pass"] for r in rows]
-    if (times and (times[0] != 0 or times != sorted(set(times)) or times[-1] > passes)
+    if (times and (times[0] != (passes if "_from" in settings else 0) or times != sorted(set(times)) or times[-1] > passes)
             or any(r["trials"] != 32 * repeats for r in rows)
             or path != partial and (not times or times[-1] != passes)):
         raise ValueError(f"invalid progress: {path}")
@@ -212,7 +240,7 @@ def checkpoints(settings, seed, passes, repeats):
         t = row["pass"]
         if t == passes and path == partial:
             continue
-        if t in snapshots(passes):
+        if t in snapshots(passes, settings):
             paths = [RAW / f"{prefix}-{name}_at{t}.csv" for prefix in ("dialogue", "turns")]
             if any(not p.exists() or p.with_suffix(".csv.partial").exists() for p in paths):
                 if path == partial and t == times[-1]:
@@ -222,15 +250,20 @@ def checkpoints(settings, seed, passes, repeats):
     return result
 
 
-def snapshots(passes):
+def snapshots(passes, settings):
+    if "_from" in settings:
+        return {passes}
     return {(passes + d - 1) // d for d in (8, 4, 2, 1)}
 
 
 def report(settings, seeds, passes, repeats):
     records = []
+    points = snapshots(passes, settings)
+    if "_from" not in settings:
+        points.add(0)
     for seed in seeds:
         curve = checkpoints(settings, seed, passes, repeats)
-        for t in sorted({0, *snapshots(passes)}):
+        for t in sorted(points):
             row = dict(settings=settings, seed=seed, step=t, status="incomplete")
             if t in curve:
                 row.update(status="complete", trials=curve[t]["trials"])
@@ -245,7 +278,7 @@ def report(settings, seeds, passes, repeats):
         writer.writeheader()
         writer.writerows(records)
     print(dest)
-    for t in sorted({0, *snapshots(passes)}):
+    for t in sorted(points):
         data = [r for r in records if r["step"] == t and r["status"] == "complete"]
         print(t, "completed", len(data), "of", len(seeds),
               "missing", sorted(set(seeds) - {r["seed"] for r in data}))
@@ -259,8 +292,14 @@ def report(settings, seeds, passes, repeats):
         for key in ("partner_hits", "self_hits", "wrong_silence"):
             values = [r[key] / r["mismatch"] for r in data]
             print(key, "initially unequal, including silence", f"{mean(values):.3%}")
-        both = sum(min(r["partner_hits"], r["self_hits"]) * 10 >= 9 * r["mismatch"] for r in data)
-        print("both at least 90%", both, "of", len(data))
+        paired = [r for r in data if "self_mismatch_success" in r]
+        if paired:
+            print("paired", len(paired), "first partner/self, final partner/self",
+                  *(f"{mean(r[k] / r['mismatch'] for r in paired):.3%}" for k in
+                    ("partner_hits", "self_hits", "mismatch_success", "self_mismatch_success")))
+            both = sum(min(r["mismatch_success"], r["self_mismatch_success"]) * 10 >=
+                       9 * r["mismatch"] for r in paired)
+            print("both final rates at least 90%", both, "of", len(paired))
         print("always silent on initially unequal tasks",
               sum(r["always_silent"] for r in data), "of", 24 * len(data))
         for key in ("steps", "turns", "reward_sum"):
@@ -310,6 +349,7 @@ def main():
     parser.add_argument("--step", type=int, help="inspect this snapshot instead of the last available")
     parser.add_argument("--gamma", type=float, help="only runs with this explicit discount")
     parser.add_argument("--failure-reward", type=float, help="only this terminal failure reward")
+    parser.add_argument("--from-pass", type=int, help="only segments starting at this checkpoint")
     parser.add_argument("--passes", type=int, help="only runs planned for this many passes")
     args = parser.parse_args()
     seeds = args.report or [args.seed]
@@ -317,11 +357,13 @@ def main():
         parser.error("use distinct nonnegative seeds, --step only with --seed")
     groups = {}
     for path in RAW.glob("progress-direct*_seed*.csv*"):
-        m = re.fullmatch(r"progress-(direct_lr[^_]+(?:_gamma[^_]+)?(?:_failure[^_]+)?_passes(\d+)_repeats(\d+))_seed(\d+)\.csv(?:\.partial)?", path.name)
+        m = re.fullmatch(r"progress-(direct_lr[^_]+(?:_gamma[^_]+)?(?:_failure[^_]+)?(?:_from[0-9]+)?_passes(\d+)_repeats(\d+))_seed(\d+)\.csv(?:\.partial)?", path.name)
         if m and int(m[4]) in seeds:
             if args.gamma is not None and ("_gamma" not in m[1] or discount(m[1]) != args.gamma):
                 continue
             if args.failure_reward is not None and failure_reward(m[1]) != args.failure_reward:
+                continue
+            if args.from_pass is not None and f"_from{args.from_pass}_" not in m[1]:
                 continue
             if args.passes is not None and int(m[2]) != args.passes:
                 continue
@@ -335,7 +377,7 @@ def main():
             reports[settings] = report(settings, seeds, passes, repeats)
         else:
             curve = checkpoints(settings, args.seed, passes, repeats)
-            available = snapshots(passes) & curve.keys()
+            available = snapshots(passes, settings) & curve.keys()
             step = args.step if args.step is not None else max(available, default=None)
             if step not in available:
                 continue
