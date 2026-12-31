@@ -36,6 +36,9 @@ void curve(Config c, const vector<int> &points) {
          << train.action.units - writes << " " << train.gradSq - grad << " "
          << train.updateSq - update << " " << displacement << " " << cpu()
          << '\n';
+    if (c.limited())
+      cout << "cuts " << train.cuts.message << " " << train.cuts.dialogue
+           << '\n';
     for (int matched : {0, 1})
       for (int own : {0, 1})
         for (int i = 0; i < c.n; i++)
@@ -43,7 +46,10 @@ void curve(Config c, const vector<int> &points) {
             if (i != j) {
               cout << "eval " << matched << " " << own << " " << i << " " << j
                    << " ";
-              frozen.stats[matched][own][i][j].write(cout);
+              const Stats &stats = frozen.stats[matched][own][i][j];
+              stats.write(cout);
+              if (c.limited())
+                cout << " " << stats.cuts.message << " " << stats.cuts.dialogue;
               cout << '\n';
             }
     cout << flush;
@@ -55,9 +61,24 @@ int main(int argc, char **argv) try {
     tests();
     return 0;
   }
-  check(argc == 9 || (argc >= 11 && string(argv[9]) == "--curve"));
+  check(argc >= 9);
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
+  int arg = 9;
+  bool message = false, time = false;
+  while (arg < argc && string(argv[arg]) != "--curve") {
+    string flag = argv[arg++];
+    check(arg < argc);
+    if (flag == "--max-message" && !message) {
+      message = true;
+      c.maxMessage = number(argv[arg++]);
+    } else if (flag == "--max-time" && !time) {
+      time = true;
+      c.maxTime = number(argv[arg++]);
+    } else
+      throw invalid_argument("unknown or repeated limit");
+  }
+  check(argc == 9 || arg + 1 < argc);
   c.validate();
   cout << setprecision(15) << "config";
   for (int i = 1; i < argc; i++)
@@ -65,7 +86,7 @@ int main(int argc, char **argv) try {
   cout << endl;
   if (argc > 9) {
     vector<int> points;
-    for (int i = 10; i < argc; i++) {
+    for (int i = arg + 1; i < argc; i++) {
       int t = number(argv[i]);
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);

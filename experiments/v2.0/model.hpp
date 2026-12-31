@@ -3,7 +3,13 @@
 struct Config {
   string gen, reader, transform;
   int shared, n, dialogs, solo, seed;
+  int maxMessage = 0, maxTime = 0;
+  bool limited() const { return maxMessage || maxTime; }
+  long remaining(long time) const {
+    return maxTime ? maxTime - time : numeric_limits<long>::max();
+  }
   void validate() const {
+    check(maxMessage >= 0 && maxTime >= 0);
     bool independent = reader == "independent";
     check((shared == 0 || shared == 1) && (n == 2 || n == 3) &&
           (dialogs == 1 || dialogs == 2) &&
@@ -146,12 +152,15 @@ struct Model {
       v = v - avg;
     return linear<3>(D, a, D + 15);
   }
-  int act(int x, Z z, Random &r, V &score, int &writes) {
+  int act(int x, Z z, Random &r, V &score, int &writes,
+          long remaining = numeric_limits<long>::max()) {
     Z h = env(x);
     while (true) {
       int a = choose(probs(preference(h, z)), r.actions, score);
       if (a == 4)
         return x;
+      if (writes == remaining)
+        return -1; // Chosen but never executed.
       x = grounded::change(x, a);
       writes++;
       h = linear<4>(Q, h, Q + 40) + linear<4>(Q + 16, bits(x), -1);
@@ -185,7 +194,10 @@ struct Model {
     }
   };
   using Message = vector<int>;
-  Message say(int x, Z z, Random &r, V &score) {
+  Message say(int x, Z z, Random &r, V &score, long time = 0) {
+    long limit = cfg.remaining(time);
+    if (cfg.maxMessage)
+      limit = min(limit, long(cfg.maxMessage));
     Z initial = env(x);
     while (true) {
       cost.candidates++;
@@ -204,6 +216,9 @@ struct Model {
           c = choose(probs(logits(h, cfg.gen == "energy" ? Z{} : z)), r.symbols,
                      score);
         msg.push_back(c);
+        // Without EOS the final entry is the excess choice, not a sent token.
+        if (c != 2 && long(msg.size()) > limit)
+          return msg;
         h = step(h, c);
         if (c == 2)
           break;

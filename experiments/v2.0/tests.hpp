@@ -93,7 +93,58 @@ void distribution(Model &m) {
       closeTo(sum[k].x / 16000, ref[k].x / mass, .06);
   }
 }
+void cutoffTests() {
+  for (string gen : {"rnn", "flow", "energy"}) {
+    Config c{
+        gen, "independent", gen == "flow" ? "multi" : "none", 1, 2, 1, 0, 7, 2,
+        3};
+    Simulation s(c);
+    for (auto &m : s.agents) {
+      m.weights.fill(0);
+      m.weights[D + 15] = 100;
+    }
+    s.train(0);
+    check(s.total == 64 && s.cuts.message == 32 && !s.cuts.dialogue &&
+          !s.wins && s.returns == -32);
+    s.evaluate(1, false, false);
+    for (int own : {0, 1}) {
+      auto &a = s.stats[1][own][0][1];
+      check(a.n == 4 && a.cuts.message == 4 && !a.last && !a.first &&
+            !a.turns && !a.silent);
+    }
+  }
+  Config c{"rnn", "independent", "none", 1, 2, 1, 0, 7, 0, 2};
+  Simulation s(c);
+  for (auto &m : s.agents) {
+    m.weights.fill(0);
+    m.weights[D + 17] = 100;
+    m.weights[W + 20] = 100;
+  }
+  // One symbol, one write (already at goal), then an excess write.
+  s.branch({0, 1, 0, 0}, 0, {0, 2}, {}, false);
+  auto &a = s.stats[1][0][0][1];
+  check(a.cuts.dialogue == 1 && !a.last && !a.first && a.time == 2);
+  // Exact boundary: action stop and EOS are legal.
+  s.agents[1].weights[W + 24] = 200;
+  s.branch({0, 1, 0, 0}, 0, {0, 1, 2}, {}, false);
+  check(a.cuts.dialogue == 1 && a.last == 1 && a.fast == 1 && a.time == 4);
+  s.agents[0].weights[D + 15] = 200;
+  s.agents[1].weights[D + 15] = 200;
+  s.train(0);
+  check(s.cuts.dialogue == 32 && s.returns == -32 && s.total == 64);
+  // An excess selection contributes its log probability to the gradient.
+  auto &m = s.agents[0];
+  m.weights.fill(0);
+  m.start(true);
+  V score;
+  Random r(7);
+  auto msg = m.say(0, {}, r, score, 2);
+  Params grad{};
+  m.backward(score, grad);
+  closeTo(grad[D + 15 + msg[0]], 2. / 3);
+}
 void tests() {
+  cutoffTests();
   Model::Likelihood extreme;
   extreme.terms.push_back({{-400, -386, 560}, {}, 1});
   closeTo(extreme.eval({}).x, -946);

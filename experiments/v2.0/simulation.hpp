@@ -39,7 +39,17 @@ long cpu() {
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
   return t.tv_sec * 1000000000L + t.tv_nsec;
 }
+struct Cuts {
+  long message = 0, dialogue = 0;
+  void speech(const Config &c, const Message &msg) {
+    if (c.maxMessage && long(msg.size()) - 1 == c.maxMessage)
+      message++;
+    else
+      dialogue++;
+  }
+};
 struct Stats {
+  Cuts cuts;
   long n = 0, first = 0, last = 0, fast = 0, time = 0, silent = 0, empty = 0,
        unchanged = 0, repeated = 0, lost = 0, turns = 0;
   void write(ostream &o) const {
@@ -93,6 +103,7 @@ struct Simulation {
        trials = 0;
   double returns = 0, gradSq = 0, updateSq = 0;
   Timing gen, read, action, update;
+  Cuts cuts;
   Stats stats[2][2][3][3]{};
   vector<Record> records[3][4];
   Simulation(Config c)
@@ -104,7 +115,7 @@ struct Simulation {
   }
   uint64_t key(int k) const { return (uint64_t(c.seed) << 32) + k * 1000000; }
   Message speak(int i, int x, int g, Random &r, Params *grad,
-                Z *before = nullptr) {
+                Z *before = nullptr, long time = 0) {
     long t = cpu();
     Model &m = agents[i];
     m.start(grad);
@@ -112,7 +123,7 @@ struct Simulation {
     Z z = m.intent(x, g);
     if (before)
       *before = z;
-    auto msg = m.say(x, z, r, score);
+    auto msg = m.say(x, z, r, score, time);
     if (grad) {
       m.backward(score, *grad);
       gen.add(cpu() - t, msg.size() - 1);
@@ -121,7 +132,7 @@ struct Simulation {
     return msg;
   }
   int respond(int j, int x, const Message &msg, Random &r, int &writes,
-              Params *grad, Z *after = nullptr, int goal = -1) {
+              Params *grad, Z *after = nullptr, int goal = -1, long time = 0) {
     long t = cpu();
     Model &m = agents[j];
     m.start(grad);
@@ -133,7 +144,8 @@ struct Simulation {
       read.add(cpu() - t, msg.size() - 1);
       t = cpu();
     }
-    x = m.act(x, z, r, score, writes);
+    x = m.act(x, z, r, score, writes,
+              goal < 0 ? c.remaining(time) : numeric_limits<long>::max());
     if (grad) {
       m.backward(score, *grad);
       action.add(cpu() - t, writes);
@@ -153,12 +165,22 @@ struct Simulation {
         soloTime += time;
       } else
         while (true) {
-          auto msg = speak(i, x, g, dialogue, &a.grad);
+          auto msg = speak(i, x, g, dialogue, &a.grad, nullptr, time);
+          time += msg.size() - 1;
+          if (msg.back() != 2) {
+            cuts.speech(c, msg);
+            x = -1;
+            break;
+          }
           if (msg.size() == 1)
             break;
           int w = 0;
-          x = respond(j, x, msg, dialogue, w, &b.grad);
-          time += msg.size() - 1 + w;
+          x = respond(j, x, msg, dialogue, w, &b.grad, nullptr, -1, time);
+          time += w;
+          if (x < 0) {
+            cuts.dialogue++;
+            break;
+          }
         }
       total += time;
       wins += x == g;
@@ -197,13 +219,27 @@ struct Simulation {
     Random &r = own ? self : other;
     Stats &s = stats[x == g][own][i][j];
     s.n++;
-    s.silent += msg.size() == 1;
+    s.silent += msg.size() == 1 && msg.back() == 2;
     long time = 0;
     Message prev;
-    while (msg.size() > 1) {
+    while (true) {
+      time += msg.size() - 1;
+      if (msg.back() != 2) {
+        s.cuts.speech(c, msg);
+        s.time += time;
+        return;
+      }
+      if (msg.size() == 1)
+        break;
       int w = 0;
       Z after;
-      int y = respond(own ? i : j, x, msg, r, w, nullptr, &after);
+      int y = respond(own ? i : j, x, msg, r, w, nullptr, &after, -1, time);
+      time += w;
+      if (y < 0) {
+        s.cuts.dialogue++;
+        s.time += time;
+        return;
+      }
       if (prev.empty()) {
         s.first += y == g;
         if (own && log && x != g)
@@ -214,10 +250,9 @@ struct Simulation {
       s.unchanged += x == y;
       s.repeated += msg == prev;
       s.lost += x == g && y != g;
-      time += msg.size() - 1 + w;
       x = y;
       prev = move(msg);
-      msg = speak(i, x, g, r, nullptr);
+      msg = speak(i, x, g, r, nullptr, nullptr, time);
     }
     if (prev.empty())
       s.first += x == g;

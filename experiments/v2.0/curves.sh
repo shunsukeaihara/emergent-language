@@ -2,12 +2,18 @@
 set -eu
 cd "$(dirname "$0")"
 out=raw/curves
+limits=()
+if (( $# )); then
+  [[ $# == 1 && $1 == --limited ]] || exit 2
+  out=raw/limited
+  limits=(--max-message 16 --max-time 64)
+fi
 mkdir -p "$out"
 sha256sum Makefile *.hpp *.cpp curves.sh ../v1.0/{model,rnn}.hpp >"$out/version"
 { git rev-parse HEAD; uname -sm; g++ --version; lscpu | grep 'Model name'; } >"$out/environment"
 run_curve(){
  local file="$out/${1}_${2}_${3}_${4}_${5}_${6}_${7}_${8}.txt"
- if ! (ulimit -t 900; ulimit -v 2097152; exec build/experiment "$@" --curve 35 100 300 1000 3000 10000) >"$file" 2>"$file.err"; then
+ if ! (ulimit -t 900; ulimit -v 2097152; exec build/experiment "$@" "${limits[@]}" --curve 35 100 300 1000 3000 10000) >"$file" 2>"$file.err"; then
    echo "interrupted $file" >&2
  fi
 }
