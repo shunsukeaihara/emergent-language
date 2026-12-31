@@ -237,7 +237,7 @@ struct Simulation {
       }
     return a;
   }
-  bool evaluate(int repeats = 160, bool log = true) {
+  bool evaluate(int repeats = 160, bool log = true, bool early = true) {
     for (int k = 0; k < repeats; k++) {
       for (int x = 0; x < 4; x++)
         for (int g = 0; g < 4; g++)
@@ -250,7 +250,7 @@ struct Simulation {
           }
       for (int own : {0, 1}) {
         auto s = aggregate(own);
-        if (s.n - s.fast > 12 * c.n * repeats / 10)
+        if (early && s.n - s.fast > 12 * c.n * repeats / 10)
           return false;
       }
     }

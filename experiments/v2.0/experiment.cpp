@@ -6,12 +6,56 @@ int number(string s) {
   check(n == s.size());
   return v;
 }
+void curve(Config c, const vector<int> &points) {
+  Simulation train(c);
+  int round = 0;
+  for (int target : points) {
+    long turns = train.read.events, symbols = train.gen.units,
+         writes = train.action.units;
+    double returns = train.returns, grad = train.gradSq,
+           update = train.updateSq;
+    while (round < target)
+      train.train(round++);
+    // A fresh evaluator resets all branch streams and cannot update the
+    // learner.
+    Simulation frozen(c);
+    double displacement = 0;
+    for (int i = 0; i < c.n; i++) {
+      auto &w = frozen.agents[i].weights;
+      for (int j = 0; j < Size; j++) {
+        double diff = train.agents[i].weights[j] - w[j];
+        displacement += diff * diff;
+      }
+      w = train.agents[i].weights;
+    }
+    frozen.evaluate(160, false, false);
+    cout << "point " << round << " " << train.trials << " " << train.total
+         << " " << train.wins << " " << train.returns << " " << train.gradSq
+         << " " << train.updateSq << " " << train.returns - returns << " "
+         << train.read.events - turns << " " << train.gen.units - symbols << " "
+         << train.action.units - writes << " " << train.gradSq - grad << " "
+         << train.updateSq - update << " " << displacement << " " << cpu()
+         << '\n';
+    for (int matched : {0, 1})
+      for (int own : {0, 1})
+        for (int i = 0; i < c.n; i++)
+          for (int j = 0; j < c.n; j++)
+            if (i != j) {
+              cout << "eval " << matched << " " << own << " " << i << " " << j
+                   << " ";
+              frozen.stats[matched][own][i][j].write(cout);
+              cout << '\n';
+            }
+    cout << flush;
+  }
+  cout << "end curve " << cpu() << endl;
+}
 int main(int argc, char **argv) try {
   if (argc == 2 && string(argv[1]) == "test") {
     tests();
     return 0;
   }
-  check(argc == 9);
+  check(argc == 9 || (argc >= 11 && string(argv[9]) == "--curve"));
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
   c.validate();
@@ -19,6 +63,16 @@ int main(int argc, char **argv) try {
   for (int i = 1; i < argc; i++)
     cout << " " << argv[i];
   cout << endl;
+  if (argc > 9) {
+    vector<int> points;
+    for (int i = 10; i < argc; i++) {
+      int t = number(argv[i]);
+      check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
+      points.push_back(t);
+    }
+    curve(c, points);
+    return 0;
+  }
   Simulation s(c);
   long budget = 35 * 16 * c.n * (c.dialogs + c.solo) * 14;
   int rounds = 0;
