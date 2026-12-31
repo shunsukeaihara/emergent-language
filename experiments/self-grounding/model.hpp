@@ -58,6 +58,7 @@ struct Motor {
 
 struct Agent {
     Language net;
+    double step = rate;
     Motor motor;
     void init(Engine& rng) {
         net.init(rng);
@@ -128,7 +129,7 @@ struct Agent {
         if (success) say(x,y,{0},false,msg);
         if (success || negative) hear(x,msg,y,success);
         for (size_t j=0;j<net.w.size();++j) {
-            net.w[j]-=rate*net.grad[j];
+            net.w[j]-=step*net.grad[j];
             net.grad[j]=0;
             if (!isfinite(net.w[j])) throw runtime_error("nonfinite weights");
         }
@@ -156,15 +157,16 @@ void evaluate(Pair& agents,int seed,int phase,ostream& out) {
     }
 }
 
-void run(int seed,bool negative,bool feedback) {
+void run(int seed,bool negative,bool feedback, int divisor=1) {
     string name=string(feedback ? (negative?"G":"F") : (negative?"N":"P"))+to_string(seed);
+    if (divisor!=1) name=string(divisor==3?"H":"J")+to_string(seed);
     ofstream out;
     out.exceptions(ios::failbit|ios::badbit);
     out.open("raw/"+name+".csv");
     out<<"phase,role,x,g,msg,guess,end,self,echo,back\n";
     Engine init(seed),order(4000+seed), choices[2]={Engine(5000+seed),Engine(6000+seed)};
     Pair pair;
-    for (auto& a:pair) a.init(init);
+    for (auto& a:pair) { a.init(init); a.step=rate/divisor; }
     evaluate(pair,seed,0,out);
     int wins=0;
     for (int t=0;t<trials/32;++t) {
