@@ -1,4 +1,5 @@
-#include "rnn.hpp"
+#include "model.hpp"
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <iomanip>
@@ -7,6 +8,7 @@
 #include <filesystem>
 
 using namespace std;
+namespace transfer {
 using Voice = Network<6,3>;
 using Hand = Network<4,5>;
 constexpr int batch = 32, updates = 3100, repeats = 160;
@@ -365,25 +367,57 @@ void diagnose() {
 }
 
 #include "tests.hpp"
+} // namespace transfer
+
+void usage(ostream& out) {
+    out << "Usage: experiment CONDITION SEED | --test | --diagnose | --help\n"
+        << "D1 D2  independent RNNs, one or two utterances\n"
+        << "S1 S2  shared RNN, one or two utterances\n"
+        << "C1 C2  shared RNN with association, one or two utterances\n"
+        << "P N F G  failure feedback: none, interpretation, speaker, both\n"
+        << "H J    both, with language learning rate divided by 3 or 32\n"
+        << "Seeds: 0-29 for all conditions, 30-59 for G/H/J confirmation.\n";
+}
 
 int main(int argc, char** argv) try {
     if (argc==2 && string(argv[1])=="--test") {
-        tests();
+        transfer::tests();
         return 0;
     }
     if (argc==2 && string(argv[1])=="--diagnose") {
-        diagnose();
+        transfer::diagnose();
         return 0;
     }
-    if (argc!=3) throw runtime_error("usage: experiment D1|D2|S1|S2|C1|C2 SEED");
-    string name=argv[1];
-    int seed=stoi(argv[2]);
-    check(name.size()==2 && string("DSC").find(name[0])!=string::npos &&
-          (name[1]=='1'||name[1]=='2') && seed>=0 && seed<30, "invalid condition");
-    filesystem::create_directories("raw");
-    filesystem::create_directories("checkpoints");
-    run(seed,name[1]-'0',name[0]);
-    return 0;
+    if (argc==2 && string(argv[1])=="--help") {
+        usage(cout);
+        return 0;
+    }
+    if (argc!=3) {
+        usage(cerr);
+        return 1;
+    }
+    string name=argv[1], arg=argv[2];
+    int seed=0;
+    auto parsed=from_chars(arg.data(),arg.data()+arg.size(),seed);
+    bool confirm=name=="G" || name=="H" || name=="J";
+    if (parsed.ec!=errc{} || parsed.ptr!=arg.data()+arg.size() ||
+        seed<0 || seed>=(confirm ? 60 : 30))
+        throw invalid_argument("invalid seed for "+name+": "+arg);
+    if (name.size()==2 && string("DSC").find(name[0])!=string::npos &&
+        (name[1]=='1' || name[1]=='2')) {
+        filesystem::create_directories("raw");
+        filesystem::create_directories("checkpoints");
+        transfer::run(seed,name[1]-'0',name[0]);
+        return 0;
+    }
+    for (auto condition:grounded::conditions) {
+        if (name==string(1,condition.id)) {
+            filesystem::create_directories("raw");
+            grounded::run(seed,condition);
+            return 0;
+        }
+    }
+    throw invalid_argument("unknown condition: "+name+" (see --help)");
 } catch (const exception& e) {
     cerr << e.what() << endl;
     return 1;

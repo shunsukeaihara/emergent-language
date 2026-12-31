@@ -25,4 +25,6 @@
 
 [実験計画 v1.0](docs/experiment-plan-v1.0.md) にモデルの仕様、検証方法、比較する条件と実施順をまとめる。実験の進め方と記録方法は [AGENTS.md](AGENTS.md) に従う。
 
+[v1.0 の実行手順と各条件の結果](experiments/v1.0/README.md) を参照。
+
 [実験記録](docs/HISTORY.md) に各実験の結果と解釈をまとめる。

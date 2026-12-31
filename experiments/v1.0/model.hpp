@@ -1,11 +1,12 @@
 #pragma once
-#include "../utterance-use/rnn.hpp"
+#include "rnn.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <numeric>
 #include <string>
 
+namespace grounded {
 using namespace std;
 using Language = Network<6,7>;
 constexpr double rate=1.0/5;
@@ -157,9 +158,25 @@ void evaluate(Pair& agents,int seed,int phase,ostream& out) {
     }
 }
 
-void run(int seed,bool negative,bool feedback, int divisor=1) {
-    string name=string(feedback ? (negative?"G":"F") : (negative?"N":"P"))+to_string(seed);
-    if (divisor!=1) name=string(divisor==3?"H":"J")+to_string(seed);
+struct Condition {
+    char id;
+    bool negative;  // adjust interpretation after failure
+    bool feedback;  // suppress failed utterance for the speaker
+    int divisor;    // language learning rate relative to the motor rate
+};
+
+constexpr Condition conditions[] = {
+    {'P', false, false, 1},
+    {'N', true,  false, 1},
+    {'F', false, true,  1},
+    {'G', true,  true,  1},
+    {'H', true,  true,  3},
+    {'J', true,  true, 32},
+};
+
+void run(int seed, Condition condition) {
+    auto [id, negative, feedback, divisor] = condition;
+    string name=string(1,id)+to_string(seed);
     ofstream out;
     out.exceptions(ios::failbit|ios::badbit);
     out.open("raw/"+name+".csv");
@@ -193,3 +210,5 @@ void run(int seed,bool negative,bool feedback, int divisor=1) {
     out.close();
     cout<<name<<" training "<<wins<<"/"<<trials<<endl;
 }
+
+} // namespace grounded

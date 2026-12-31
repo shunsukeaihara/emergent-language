@@ -1,9 +1,11 @@
 """Aggregate complete C++ runs using only the Python standard library."""
 
+import argparse
 import csv
+import subprocess
 import math
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
 
@@ -121,7 +123,7 @@ def summarize(job):
     return result
 
 
-def report(rows):
+def report_transfer(rows):
     conditions = list(dict.fromkeys(r["condition"] for r in rows))
     grouped = {c: [r for r in rows if r["condition"]==c] for c in conditions}
     stats = []
@@ -144,12 +146,15 @@ def report(rows):
     compact = ("condition seed train early late long_train max_train pre_normal normal gain_normal "
                "pre_self self gain_self pre_back back gain_back use joint p95 max writes rewrites "
                "echo lost stop excess t1_all_drop t2_all_drop pre_bound bound").split()
-    save("results.csv", [{k: r[k] for k in compact} for r in rows])
     save(RAW / "details.csv", rows)
     save(RAW / "summary.csv", stats)
 
 
-if __name__ == "__main__":
+    return [{k: round(r[k], 9) if isinstance(r[k], float) else r[k] for k in compact}
+            for r in rows]
+
+
+def transfer_rows():
     jobs = [(m+n,s) for m in MODELS for n in "12" for s in SEEDS]
     with ProcessPoolExecutor(4) as pool:
         rows = list(pool.map(summarize, jobs))
@@ -159,4 +164,91 @@ if __name__ == "__main__":
             for key in ("pre_bound", "bound"):
                 row[key] = float(bound[key])
                 assert 0.25 <= row[key] <= 1
-    report(rows)
+    return report_transfer(rows)
+
+
+def grounded_row(condition, seed):
+    phases = defaultdict(Counter)
+    tasks = Counter()
+    hits = Counter()
+    words = defaultdict(set)
+    with open(RAW/f"{condition}{seed}.csv") as f:
+        for r in csv.DictReader(f):
+            phase, g = r["phase"], r["g"]
+            c = phases[phase]
+            c.update({k: int(r[k]==g) for k in ("guess","end","self","back")})
+            c["n"] += 1
+            if phase=="1":
+                key = (r["role"],r["x"],g)
+                tasks[key] += 1
+                hits[key] += r["end"]==g
+            if phase=="2":
+                words[r["role"],r["x"]].add(r["msg"])
+    assert len(tasks)==32 and set(tasks.values())=={160}
+    assert [phases[p]["n"] for p in "012"] == [5120,5120,32]
+    row = dict(condition=condition, seed=seed, errors=5120-phases["1"]["end"],
+               worst=min(hits.values())/160, words=sum(map(len,words.values()))/8)
+    for p,prefix in zip("012",("pre_","","greedy_")):
+        c=phases[p]
+        for k in ("guess","end","self","back"):
+            row[prefix+k]=c[k]/c["n"]
+    for prefix in ("pre_", "", "greedy_"):
+        row[prefix+"normal"] = row.pop(prefix+"end")
+    row["gain_normal"] = row["normal"] - row["pre_normal"]
+    return row
+
+def interval(values):
+    xs = sorted(values)
+    return [round(v*100, 4) for v in (xs[0], xs[9], median(xs), xs[20], xs[-1])]
+
+
+def describe(label, rows):
+    print(label, "errors", sum(r["errors"] for r in rows),
+          "perfect", sum(r["errors"] == 0 for r in rows),
+          "greedy perfect", sum(r["greedy_normal"] == 1 for r in rows))
+    for key in ("pre_normal", "normal", "gain_normal", "worst", "guess", "self", "back",
+                "greedy_normal", "greedy_back"):
+        print(key, interval(r[key] for r in rows))
+    print("words", median(r["words"] for r in rows))
+
+
+def grounded_rows(confirm):
+    groups = {c: [grounded_row(c, s) for s in SEEDS] for c in "PNFGHJ"}
+    for label, rows in groups.items():
+        describe(label, rows)
+    for a, b in ("NP", "GF", "FP", "GN", "HG", "JG"):
+        print(a+"-"+b, interval(r["normal"]-q["normal"]
+                                for r, q in zip(groups[a], groups[b], strict=True)))
+
+    # Select on seeds 0–29 only. Summarizing saved results never launches training.
+    chosen = max("GHJ", key=lambda c: (min(r["normal"] for r in groups[c]),
+                                       sum(r["normal"] for r in groups[c])))
+    seeds = range(30, 60)
+    if confirm:
+        def launch(seed):
+            subprocess.run(["./build/experiment", chosen, str(seed)], check=True)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(launch, seeds))
+    held_out = [grounded_row(chosen, s) for s in seeds]
+    describe(chosen+" confirmation", held_out)
+    return [r for group in groups.values() for r in group] + held_out
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--confirm", action="store_true",
+                        help="run the selected condition on seeds 30–59 before summarizing")
+    args = parser.parse_args()
+    rows = grounded_rows(args.confirm)
+    rows = transfer_rows() + rows
+    fields = dict.fromkeys(["condition", "seed", "normal", "self", "back"])
+    for row in rows:
+        fields.update(dict.fromkeys(row))
+    with open("results.csv", "w") as f:
+        writer = csv.DictWriter(f, fields, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    main()
