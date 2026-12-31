@@ -1,6 +1,6 @@
 CXXFLAGS = -O3 -std=c++17 -Wall -Wextra -Wpedantic -ffp-contract=off
 
-build/experiment: experiment.cpp ../utterance-use/rnn.hpp
+build/experiment: experiment.cpp model.hpp ../utterance-use/rnn.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) experiment.cpp -o $@
 
