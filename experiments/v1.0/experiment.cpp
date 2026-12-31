@@ -370,9 +370,10 @@ void diagnose(const string& name, int seed, bool shared) {
 } // namespace transfer
 
 void usage(ostream& out) {
-    out << "One run: experiment --model direct --lr RATE [--gamma RATE] --seed N --passes N --repeats N\n"
+    out << "One run: experiment --model direct --lr RATE [--gamma RATE] [--failure-reward VALUE] --seed N --passes N --repeats N\n"
         << "Direct: one recurrent core per agent and separate speech/action outputs.\n"
         << "Success reward: gamma^(symbols + writes), 0 < gamma <= 1 (default 1).\n"
+        << "Failure reward: fixed nonpositive value (default 0), independent of time.\n"
         << "Alternative: experiment --model grounded --seed N --passes N --repeats N\n"
         << "          --language-lr RATE --motor-lr RATE\n"
         << "          [--suppress-utterance] [--suppress-interpretation]\n"
@@ -470,11 +471,19 @@ int main(int argc, char** argv) try {
         double lr=rate(args.take("--lr"));
         double gamma=args.options.count("--gamma") ? rate(args.take("--gamma")) : 1.0;
         if (!(gamma>0 && gamma<=1)) throw invalid_argument("expected 0 < gamma <= 1");
+        double failure=0;
+        if (args.options.count("--failure-reward")) {
+            auto s=args.take("--failure-reward");
+            failure=s.rfind("-",0)==0 ? -rate(s.substr(1)) : rate(s);
+            if (failure>0) throw invalid_argument("expected --failure-reward <= 0");
+        }
         args.done();
+        // Keep the original filenames for the zero-reward control.
         name="direct_lr"+decimal(lr)+"_gamma"+decimal(gamma)
+            +(failure==0 ? "" : "_failure"+decimal(failure))
             +"_passes"+to_string(passes)+"_repeats"+to_string(repeats);
         filesystem::create_directories("raw");
-        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr,gamma);
+        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr,{gamma,failure});
     } else if (model=="grounded") {
         int passes=args.count("--passes"), repeats=args.count("--repeats");
         grounded::Settings settings{rate(args.take("--language-lr")), rate(args.take("--motor-lr")),

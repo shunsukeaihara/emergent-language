@@ -5,10 +5,11 @@ cd -- "$(dirname -- "$0")"
 # The seed sweep changes neither the model nor the learning rule.
 LR=${LR:-1/60}
 GAMMA=${GAMMA:-0.99}
-PASSES=${PASSES:-24800}
+FAILURE_REWARD=${FAILURE_REWARD:--1}
+PASSES=${PASSES:-99200}
 CPU_SECONDS=${CPU_SECONDS-60}
 settings=(
-    --model direct --lr "$LR" --gamma "$GAMMA"
+    --model direct --lr "$LR" --gamma "$GAMMA" --failure-reward "$FAILURE_REWARD"
     --passes "$PASSES" --repeats 160
 )
 seeds=({0..29})
@@ -35,7 +36,7 @@ run_seed() {
     local seed=$1 status=0
     local cmd=(./build/experiment "${settings[@]}" --seed "$seed")
     printf 'start cpu=%s %s\n' "${CPU_SECONDS:-unlimited}" "${cmd[*]}" >>raw/runs.log
-    local child elapsed trace="raw/training-lr${LR//\//_}-gamma${GAMMA//\//_}-passes${PASSES//\//_}-seed${seed}.log"
+    local child elapsed trace="raw/training-lr${LR//\//_}-gamma${GAMMA//\//_}-failure${FAILURE_REWARD//\//_}-passes${PASSES//\//_}-seed${seed}.log"
     DIALOGUE_TRACE=1 "${cmd[@]}" 2>"$trace" &
     child=$!
     if [[ -n ${CPU_SECONDS:-} ]]; then

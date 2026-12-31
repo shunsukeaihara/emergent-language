@@ -49,12 +49,17 @@ void direct_tests() {
     }
     a.net.grad.fill(0);
     // One "bb" or two "b" messages and two writes cost four steps either way.
-    auto joined=direct::outcome({0,0,1,2,2},2,0,0.5);
-    auto split=direct::outcome({1,0,2,2,1},2,0,0.5);
-    auto silent=direct::outcome({0,0},0,0,0.5);
+    const direct::Reward penalty{0.5,-1}, control_reward{0.5,0};
+    auto joined=direct::outcome({0,0,1,2,2},2,0,penalty);
+    auto split=direct::outcome({1,0,2,2,1},2,0,penalty);
+    auto silent=direct::outcome({0,0},0,0,penalty);
     check(joined.steps==4 && joined.reward==0.0625 && split.reward==joined.reward &&
-          silent.steps==0 && silent.reward==1 && direct::outcome(joined,2,1,0.5).reward==0,
+          silent.steps==0 && silent.reward==1 && direct::outcome(joined,2,1,control_reward).reward==0,
           "dialogue clock or success discount");
+    check(direct::outcome(silent,0,1,penalty).reward==-1 &&
+          direct::outcome(joined,100,1,penalty).reward==-1 &&
+          direct::outcome(joined,2,0,control_reward).reward==joined.reward,
+          "failure must not depend on silence or duration");
     direct::Agent z;
     z.net.grad[0]=1;
     z.finish(0.5);
@@ -64,30 +69,32 @@ void direct_tests() {
     check(z.net.w[0]==0.5/32 && z.net.w[1]==-0.5/(32*31) &&
           z.all==Net::Params{} && z.rewarded==Net::Params{},"terminal reward or reset");
     Engine voice(10),hand(11);
-    bool checked=false;
+    bool success=false,failed_silent=false,failed_spoken=false;
     for (int i=0;i<64;++i) {
         auto trial_pair=pair;
-        auto d=direct::converse(trial_pair[0],trial_pair[1],0,1,voice,hand,true,0.99);
-        if (d.end!=1) continue;
-        for (auto& agent:trial_pair) {
-            check(agent.all!=Net::Params{} && d.reward<1 && d.reward>0,"missing policy score");
+        auto d=direct::converse(trial_pair[0],trial_pair[1],0,1,voice,hand,true,penalty);
+        success |= d.end==1;
+        failed_silent |= d.end!=1 && !d.turns;
+        failed_spoken |= d.end!=1 && d.turns;
+        check(d.end==1 ? (d.reward>0 && d.reward<1) : d.reward==-1,"wrong terminal reward");
+        for (int role:{0,1}) {
+            const auto& agent=trial_pair[role];
+            check((agent.all!=Net::Params{})==(role==0 || d.turns>0),"missing policy score");
             for (size_t j=0;j<agent.all.size();++j)
                 check(agent.rewarded[j]==agent.all[j]*d.reward,"unequal terminal feedback");
         }
-        checked=true;
-        break;
     }
-    check(checked,"no successful nonempty test dialogue");
+    check(success && failed_silent && failed_spoken,"missing outcome in policy tests");
     auto original=pair;
     ostringstream curve,control,with_self,without_self,trace;
-    direct::evaluate(pair,0,1,1,0.99,curve,&with_self,&trace);
-    direct::evaluate(pair,0,1,1,0.99,control,&without_self);
+    direct::evaluate(pair,0,1,1,penalty,curve,&with_self,&trace);
+    direct::evaluate(pair,0,1,1,penalty,control,&without_self);
     check(!trace.str().empty() && with_self.str()==without_self.str() &&
           curve.str()==control.str(),"self replay changed dialogue");
     for (int i:{0,1})
         check(pair[i].net.w==original[i].net.w && pair[i].net.grad==Net::Params{} &&
               pair[i].all==Net::Params{} && pair[i].rewarded==Net::Params{},"evaluation trained");
-    cout<<"shared RNN, both outputs, reward and isolated self replay OK\n";
+    cout<<"shared RNN, both outputs, signed rewards and isolated self replay OK\n";
 }
 
 void dialogue_tests() {

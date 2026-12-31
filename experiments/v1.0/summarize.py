@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from contextlib import nullcontext
 from itertools import groupby
 from pathlib import Path
-from statistics import mean, median
+from statistics import mean, median, stdev
 
 RAW = Path("raw")
 csv.field_size_limit(sys.maxsize)
@@ -82,9 +82,15 @@ def discount(name):
     return float(field[1]) if field else 1.0
 
 
+def failure_reward(name):
+    field = re.search(r"_failure([^_]+)_", name)
+    return float(field[1]) if field else 0.0
+
+
 def inspect(name, checkpoint, detail):
     suffix = f"{name}_at{checkpoint['pass']}.csv"
-    gamma = discount(name)
+    gamma, failure = discount(name), failure_reward(name)
+    silences = Counter()
     groups = defaultdict(lambda: defaultdict(Counter))
     outcomes, actions = defaultdict(Counter), defaultdict(Counter)
     routes = defaultdict(Counter)
@@ -113,7 +119,7 @@ def inspect(name, checkpoint, detail):
                 raise ValueError(f"{suffix}: evaluation mismatch at {i}")
             # Independent of the simulator's clock. The self replay is off the clock.
             steps = sum(lengths) + sum(len(r["writes"]) for r in turns)
-            reward = gamma ** steps if end == goal else 0.0
+            reward = gamma ** steps if end == goal else failure
             if "_gamma" in name and (int(row["steps"]) != steps or
                                      not math.isclose(float(row["reward"]), reward, rel_tol=1e-13)):
                 raise ValueError(f"{suffix}: clock or reward mismatch at {i}")
@@ -126,7 +132,9 @@ def inspect(name, checkpoint, detail):
             stats["first"] += first["after"] == goal
             stats["success"] += end == goal
             stats["silent"] += not turns
-            stats["wrong_silence"] += not turns and initial != goal
+            if not turns and initial != goal:
+                stats["wrong_silence"] += 1
+                silences[role, initial, goal] += 1
             stats["turns"] += len(turns)
             stats["symbols"] += sum(lengths)
             stats["max_turns"] = max(stats["max_turns"], len(turns))
@@ -161,6 +169,8 @@ def inspect(name, checkpoint, detail):
                                  " ／ ".join(map(describe_turn, sequence)),
                                  " ／ ".join(bits(r["self_after"]) for r in turns), steps, reward])
                 routes[initial, goal, who][tuple((r["message"], r["after"]) for r in turns)] += 1
+    # Every role, initial state and goal occurs exactly once per 32 evaluations.
+    stats["always_silent"] = sum(n == checkpoint["trials"] // 32 for n in silences.values())
     if stats["probes"] + stats["wrong_silence"] != stats["mismatch"]:
         raise ValueError(f"{suffix}: incomplete first response counts")
     if any(stats[k] != v for k, v in checkpoint.items() if k in stats):
@@ -251,6 +261,8 @@ def report(settings, seeds, passes, repeats):
             print(key, "initially unequal, including silence", f"{mean(values):.3%}")
         both = sum(min(r["partner_hits"], r["self_hits"]) * 10 >= 9 * r["mismatch"] for r in data)
         print("both at least 90%", both, "of", len(data))
+        print("always silent on initially unequal tasks",
+              sum(r["always_silent"] for r in data), "of", 24 * len(data))
         for key in ("steps", "turns", "reward_sum"):
             print("mean", key, f"{mean(r[key] / r['trials'] for r in data):.4f}")
         for observed, expected in (("partner_hits", "partner_expected"), ("self_hits", "self_expected"),
@@ -261,6 +273,34 @@ def report(settings, seeds, passes, repeats):
                 print(observed, "nonempty only: observed, shuffled, difference", *(f"{v:.3%}" for v in (*values, values[0]-values[1])))
         print("max turns", max(r["max_turns"] for r in data), "max length", max(r["max_length"] for r in data))
 
+    return {(r["step"], r["seed"]): r for r in records if r["step"] and r["status"] == "complete"}
+
+
+def compare_failures(reports):
+    """Pair by seed and evaluation step, holding all other settings fixed."""
+    for settings, treatment in reports.items():
+        control = re.sub(r"_failure[^_]+", "", settings)
+        if control == settings or control not in reports:
+            continue
+        baseline = reports[control]
+        keys = treatment.keys() & baseline.keys()
+        print("paired", settings, "minus", control, "(percentages in points)")
+        for step in sorted({t for t, _ in keys}):
+            pairs = [(baseline[k], treatment[k]) for k in sorted(keys) if k[0] == step]
+            print(step, "pairs", len(pairs))
+            for key, denominator in (("wrong_silence", "mismatch"), ("partner_hits", "mismatch"),
+                                     ("self_hits", "mismatch"), ("success", "trials"),
+                                     ("steps", "trials"), ("turns", "trials")):
+                scale = 1 if key in ("steps", "turns") else 100
+                values = [(scale * a[key] / a[denominator], scale * b[key] / b[denominator])
+                          for a, b in pairs]
+                delta = [b - a for a, b in values]
+                se = stdev(delta) / math.sqrt(len(delta)) if len(delta) > 1 else math.nan
+                print(key, "control, treatment, difference, SE",
+                      *(f"{v:.3f}" for v in (*map(mean, zip(*values)), mean(delta), se)))
+            print("always silent, control and treatment",
+                  *(sum(r["always_silent"] for r in group) for group in zip(*pairs)))
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -269,23 +309,30 @@ def main():
     mode.add_argument("--report", type=int, nargs="+", metavar="SEED", help="compare populations")
     parser.add_argument("--step", type=int, help="inspect this snapshot instead of the last available")
     parser.add_argument("--gamma", type=float, help="only runs with this explicit discount")
+    parser.add_argument("--failure-reward", type=float, help="only this terminal failure reward")
+    parser.add_argument("--passes", type=int, help="only runs planned for this many passes")
     args = parser.parse_args()
     seeds = args.report or [args.seed]
     if len(set(seeds)) != len(seeds) or min(seeds) < 0 or (args.report and args.step is not None):
         parser.error("use distinct nonnegative seeds, --step only with --seed")
     groups = {}
     for path in RAW.glob("progress-direct*_seed*.csv*"):
-        m = re.fullmatch(r"progress-(direct_lr[^_]+(?:_gamma[^_]+)?_passes(\d+)_repeats(\d+))_seed(\d+)\.csv(?:\.partial)?", path.name)
+        m = re.fullmatch(r"progress-(direct_lr[^_]+(?:_gamma[^_]+)?(?:_failure[^_]+)?_passes(\d+)_repeats(\d+))_seed(\d+)\.csv(?:\.partial)?", path.name)
         if m and int(m[4]) in seeds:
             if args.gamma is not None and ("_gamma" not in m[1] or discount(m[1]) != args.gamma):
+                continue
+            if args.failure_reward is not None and failure_reward(m[1]) != args.failure_reward:
+                continue
+            if args.passes is not None and int(m[2]) != args.passes:
                 continue
             groups[m[1]] = int(m[2]), int(m[3])
     if not groups:
         parser.error("no results for these seeds")
+    reports = {}
     shown = False
     for settings, (passes, repeats) in sorted(groups.items()):
         if args.report:
-            report(settings, seeds, passes, repeats)
+            reports[settings] = report(settings, seeds, passes, repeats)
         else:
             curve = checkpoints(settings, args.seed, passes, repeats)
             available = snapshots(passes) & curve.keys()
@@ -295,7 +342,9 @@ def main():
             shown = True
             print(settings, "step", step, "of", passes)
             print(inspect(f"{settings}_seed{args.seed}", curve[step], True))
-    if not args.report and not shown:
+    if args.report:
+        compare_failures(reports)
+    elif not shown:
         parser.error("no completed snapshot at the requested step")
 
 

@@ -409,9 +409,14 @@ struct Trial : grounded::Dialogue {
     double reward;
 };
 
-Trial outcome(const grounded::Dialogue& d,size_t writes,int goal,double gamma) {
+struct Reward {
+    double gamma;
+    double failure;
+};
+
+Trial outcome(const grounded::Dialogue& d,size_t writes,int goal,Reward reward) {
     size_t steps=d.symbols+writes;
-    return {d,steps,d.end==goal ? pow(gamma,steps) : 0.0};
+    return {d,steps,d.end==goal ? pow(reward.gamma,steps) : reward.failure};
 }
 
 struct Response {
@@ -501,7 +506,7 @@ struct Trace {
 };
 
 Trial converse(Agent& speaker, Agent& actor, int x, int goal, Engine& voice, Engine& hand,
-               bool train, double gamma, Trace* trace=nullptr) {
+               bool train, Reward reward, Trace* trace=nullptr) {
     size_t write_count=0;
     auto result=grounded::exchange(x,[&](int state){
         return speaker.say(state,goal,{voice()},train);
@@ -518,7 +523,7 @@ Trial converse(Agent& speaker, Agent& actor, int x, int goal, Engine& voice, Eng
         }
         return after;
     });
-    auto trial=outcome(result,write_count,goal,gamma);
+    auto trial=outcome(result,write_count,goal,reward);
     if (train) {
         speaker.finish(trial.reward);
         actor.finish(trial.reward);
@@ -530,14 +535,14 @@ Trial converse(Agent& speaker, Agent& actor, int x, int goal, Engine& voice, Eng
     return trial;
 }
 
-void evaluate(Pair& pair,int seed,int repeats,int pass,double gamma,ostream& progress,
+void evaluate(Pair& pair,int seed,int repeats,int pass,Reward reward,ostream& progress,
               ostream* summary=nullptr,ostream* log=nullptr) {
     Engine voice(1000ULL+seed),hand(2000ULL+seed),self(3000ULL+seed);
     size_t success=0,first=0,turns=0,symbols=0,most=0,longest=0,silent=0,steps=0;
     for (int i=0;i<batch*repeats;++i) {
         int x=i/8%4,goal=i/2%4;
         Trace trace{log ? *log : progress,self,i,x,goal};
-        auto d=converse(pair[i%2],pair[1-i%2],x,goal,voice,hand,false,gamma,log ? &trace : nullptr);
+        auto d=converse(pair[i%2],pair[1-i%2],x,goal,voice,hand,false,reward,log ? &trace : nullptr);
         if (summary) *summary<<i%2<<','<<x<<','<<goal<<','<<d.first<<','
                              <<d.end<<','<<d.turns<<','<<d.symbols<<','<<d.longest<<','<<d.steps<<','<<d.reward<<'\n';
         steps+=d.steps;
@@ -553,7 +558,7 @@ void evaluate(Pair& pair,int seed,int repeats,int pass,double gamma,ostream& pro
             <<turns<<','<<symbols<<','<<most<<','<<longest<<','<<steps<<endl;
 }
 
-void run(const string& name,int seed,int passes,int repeats,double lr,double gamma) {
+void run(const string& name,int seed,int passes,int repeats,double lr,Reward reward) {
     const string curve="raw/progress-"+name+".csv";
     ofstream progress;
     progress.exceptions(ios::failbit|ios::badbit);
@@ -562,7 +567,7 @@ void run(const string& name,int seed,int passes,int repeats,double lr,double gam
     Engine init(seed),order(4000ULL+seed),choices[2]={Engine(5000ULL+seed),Engine(6000ULL+seed)};
     Pair pair;
     for (auto& a:pair) a.net.init(init);
-    evaluate(pair,seed,repeats,0,gamma,progress);
+    evaluate(pair,seed,repeats,0,reward,progress);
     auto snapshot=[&](int t) {
         string suffix=name+"_at"+to_string(t)+".csv";
         string summary="raw/dialogue-"+suffix,turns="raw/turns-"+suffix;
@@ -572,7 +577,7 @@ void run(const string& name,int seed,int passes,int repeats,double lr,double gam
         log.open(turns+".partial");
         out<<setprecision(17)<<"role,x,g,first,end,turns,symbols,longest,steps,reward\n";
         log<<"trial,turn,role,initial,goal,before,message,writes,after,self_writes,self_after\n";
-        evaluate(pair,seed,repeats,t,gamma,progress,&out,&log);
+        evaluate(pair,seed,repeats,t,reward,progress,&out,&log);
         log.close();
         out.close();
         for (auto& path:{turns,summary}) filesystem::rename(path+".partial",path);
@@ -586,7 +591,7 @@ void run(const string& name,int seed,int passes,int repeats,double lr,double gam
         size_t turns=0,symbols=0,longest=0;
         for (int i=0;i<batch;++i) {
             int role=i%2,j=task[role][i/2];
-            auto d=converse(pair[role],pair[1-role],j/4,j%4,choices[role],choices[1-role],true,gamma);
+            auto d=converse(pair[role],pair[1-role],j/4,j%4,choices[role],choices[1-role],true,reward);
             reward_sum+=d.reward;
             turns+=d.turns;
             symbols+=d.symbols;
@@ -600,7 +605,7 @@ void run(const string& name,int seed,int passes,int repeats,double lr,double gam
         for (auto& a:pair) a.update(reward_sum,lr);
         if (t==passes || t==(passes+7)/8 || t==(passes+3)/4 || t==(passes+1)/2)
             snapshot(t);
-        else if (t==next_probe) evaluate(pair,seed,repeats,t,gamma,progress);
+        else if (t==next_probe) evaluate(pair,seed,repeats,t,reward,progress);
         if (t==next_probe) next_probe+=(passes-t+1)/2;
     }
     progress.close();
