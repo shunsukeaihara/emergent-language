@@ -20,7 +20,7 @@ void dialogue_tests() {
         auto before=hand;
         // Initial equality must not cause automatic termination.
         auto d=grounded::converse(speaker,listener,0,0,voice,hand,
-                                  grounded::conditions[0],false);
+                                  {0,0,false,false},false);
         if (!d.turns) {
             check(d.end==0 && !d.symbols && hand==before,"listener acted on silence");
             silent=true;
@@ -29,7 +29,36 @@ void dialogue_tests() {
         long_seen |= d.longest>2;
     }
     check(silent && repeated && long_seen,"missing variable dialogue behavior");
-    cout<<"dialogue and STOP gradients OK\n";
+    // Zero and nonzero learning rates must act independently.
+    speaker.net.grad.fill(1);
+    speaker.motor.step=0.2;
+    speaker.apply();
+    speaker.motor.observe(0,2,1);
+    check(speaker.net.w[0]==0 && speaker.motor.w[1][4]>0,"independent motor rate");
+    auto previous=speaker.motor.w;
+    speaker.motor.step=0;
+    speaker.step=0.1;
+    speaker.net.grad.fill(1);
+    speaker.apply();
+    speaker.motor.observe(0,2,1);
+    check(speaker.net.w[0]==-0.1 && speaker.motor.w==previous,"independent language rate");
+
+    grounded::Pair pair{speaker,listener};
+    for (auto& agent:pair) {
+        agent.init(voice);
+        agent.step=agent.motor.step=0.1;
+    }
+    auto frozen=pair;
+    ostringstream first, second;
+    grounded::replay_boundaries(pair,0,3,first);
+    grounded::replay_boundaries(pair,0,3,second);
+    string records=first.str();
+    check(records==second.str() && count(records.begin(),records.end(),'\n')==13,
+          "incomplete or nondeterministic boundary replay");
+    for (size_t i=0;i<pair.size();++i)
+        check(pair[i].net.w==frozen[i].net.w && pair[i].motor.w==frozen[i].motor.w,
+              "replay changed weights");
+    cout<<"dialogue, STOP gradients, learning rates and frozen replay OK\n";
 }
 
 // Finite differences for a fixed two-round trajectory. Check the joint

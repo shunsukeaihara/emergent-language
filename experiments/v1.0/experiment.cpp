@@ -1,5 +1,8 @@
 #include "model.hpp"
 #include <charconv>
+#include <limits>
+#include <map>
+#include <sstream>
 #include <fstream>
 #include <iostream>
 #include <iomanip>
@@ -11,7 +14,7 @@ using namespace std;
 namespace transfer {
 using Voice = Network<6,3>;
 using Hand = Network<4,5>;
-constexpr int batch = 32, updates = 3100, repeats = 160;
+constexpr int batch = 32;
 
 void check(bool ok, const string& why) {
     if (!ok) throw runtime_error(why);
@@ -33,13 +36,13 @@ struct Agent {
     void sync() {
         tied([&](int i, int j){ hand.w[j]=voice.w[i]; });
     }
-    void update(int t, bool shared) {
+    void update(int t, bool shared, double lr) {
         if (shared) tied([&](int i, int j){
             voice.grad[i]+=hand.grad[j];
             hand.grad[j]=0;
         });
-        voice.update(t);
-        hand.update(t);
+        voice.update(t,lr);
+        hand.update(t,lr);
         if (shared) sync();
     }
 };
@@ -168,7 +171,7 @@ struct Episode {
 };
 
 Episode play(Agent& a, Agent& b, int x, int g, int rounds, const Keys& keys,
-             Trace& trace, char train=0, int replace=-1, const string& alt="") {
+             Trace& trace, bool train=false, bool association=false, int replace=-1, const string& alt="") {
     Voice::Run speaker(a.voice,train);
     Hand::Run actor(b.hand,train);
     Episode e;
@@ -190,7 +193,7 @@ Episode play(Agent& a, Agent& b, int x, int g, int rounds, const Keys& keys,
     }
     e.end=y;
     if (train) {
-        if (train=='C' && y==g) e.aux=associate(b.voice,actor,first,x,y);
+        if (association && y==g) e.aux=associate(b.voice,actor,first,x,y);
         double factor=(0.25-(y==g))/batch;
         speaker.backward(factor);
         actor.backward(factor);
@@ -228,9 +231,9 @@ ostream& operator<<(ostream& os, const Episode& e) {
     return os << ',' << e.end;
 }
 
-void evaluate(Pair& pair, int seed, int rounds, int phase, ostream& out, Trace& trace) {
-    Engine rng(1000+seed+100*phase), swap_rng(2000+seed+100*phase);
-    Engine probe(3000+seed+100*phase);
+void evaluate(Pair& pair, int seed, int rounds, int phase, int repeats, ostream& out, Trace& trace) {
+    Engine rng(1000ULL+seed+100*phase), swap_rng(2000ULL+seed+100*phase);
+    Engine probe(3000ULL+seed+100*phase);
     trace.phase="eval"+to_string(phase);
     for (int i=0; i<batch*repeats; ++i) {
         trace.index=i;
@@ -256,7 +259,7 @@ void evaluate(Pair& pair, int seed, int rounds, int phase, ostream& out, Trace& 
             << ',' << self.x << ',' << retold << ',' << back.x;
         for (int t=0; t<rounds; ++t) {
             auto alt=substitute(a.voice,x,e,t,{swap_rng()});
-            auto cf=play(a,b,x,g,rounds,keys,trace,0,t,alt);
+            auto cf=play(a,b,x,g,rounds,keys,trace,false,false,t,alt);
             double tv=0;
             for (int j=0; j<5; ++j)
                 tv+=abs(e.action[t].first[j]-cf.action[t].first[j])/2;
@@ -269,9 +272,10 @@ void evaluate(Pair& pair, int seed, int rounds, int phase, ostream& out, Trace& 
     }
 }
 
-void learn(Pair& pair, int seed, int rounds, char model, ostream& out, Trace& trace) {
-    Engine order(4000+seed);
-    Engine choice[2]={Engine(5000+seed),Engine(6000+seed)};
+void learn(Pair& pair, int seed, int rounds, bool shared, bool association, double lr,
+           int updates, ostream& out, Trace& trace) {
+    Engine order(4000ULL+seed);
+    Engine choice[2]={Engine(5000ULL+seed),Engine(6000ULL+seed)};
     trace.phase="train";
     for (int t=1; t<=updates; ++t) {
         int tasks[2][16];
@@ -283,10 +287,10 @@ void learn(Pair& pair, int seed, int rounds, char model, ostream& out, Trace& tr
             trace.index=(t-1)*batch+i;
             int role=i%2, task=tasks[role][i/2], x=task/4, g=task%4;
             Keys keys(choice[role],choice[1-role]);
-            auto e=play(pair[role],pair[1-role],x,g,rounds,keys,trace,model);
+            auto e=play(pair[role],pair[1-role],x,g,rounds,keys,trace,true,association);
             out << t << ',' << role << ',' << x << ',' << g << e << ',' << e.aux << '\n';
         }
-        for (auto& a:pair) a.update(t,model!='D');
+        for (auto& a:pair) a.update(t,shared,lr);
     }
 }
 
@@ -298,9 +302,9 @@ ofstream output(const string& file) {
     return out;
 }
 
-void run(int seed, int rounds, char model) {
-    string name=string(1,model)+to_string(rounds)+"-"+to_string(seed);
-    auto pair=initial(seed,model!='D');
+void run(const string& name, int seed, int rounds, bool shared, bool association, double lr,
+         int passes, int repeats) {
+    auto pair=initial(seed,shared);
     auto log=output("raw/"+name+".log");
     Trace trace{log,"start"};
     auto train=output("raw/"+name+"-train.csv");
@@ -312,9 +316,9 @@ void run(int seed, int rounds, char model) {
         for (auto col:{"m1","a1","m2","a2","end","tv"}) eval << ",cf" << t << col;
     eval << '\n';
     try {
-        evaluate(pair,seed,rounds,0,eval,trace);
-        learn(pair,seed,rounds,model,train,trace);
-        evaluate(pair,seed,rounds,1,eval,trace);
+        evaluate(pair,seed,rounds,0,repeats,eval,trace);
+        learn(pair,seed,rounds,shared,association,lr,passes,train,trace);
+        evaluate(pair,seed,rounds,1,repeats,eval,trace);
         for (auto& a:pair) {
             for (double v:a.voice.w) weights << v << ' ';
             for (double v:a.hand.w) weights << v << ' ';
@@ -350,78 +354,145 @@ double first_bound(Pair& pair) {
     return accuracy;
 }
 
-void diagnose() {
-    cout << setprecision(17) << "condition,seed,pre_bound,bound\n";
-    for (char model:string("DSC")) for (int t:{1,2}) for (int seed=0; seed<30; ++seed) {
-        auto pair=initial(seed,model!='D');
-        auto before=first_bound(pair);
-        auto name=string(1,model)+to_string(t);
-        ifstream in("checkpoints/"+name+"-"+to_string(seed)+".txt");
-        for (auto& a:pair) {
-            for (double& v:a.voice.w) in >> v;
-            for (double& v:a.hand.w) in >> v;
-        }
-        check(bool(in),"missing or incomplete weights");
-        cout << name << ',' << seed << ',' << before << ',' << first_bound(pair) << '\n';
+void diagnose(const string& name, int seed, bool shared) {
+    auto pair=initial(seed,shared);
+    auto before=first_bound(pair);
+    ifstream in("checkpoints/"+name+".txt");
+    for (auto& a:pair) {
+        for (double& v:a.voice.w) in >> v;
+        for (double& v:a.hand.w) in >> v;
     }
+    check(bool(in),"missing or incomplete weights");
+    cout << setprecision(17) << before << ',' << first_bound(pair) << '\n';
 }
 
 #include "tests.hpp"
 } // namespace transfer
 
 void usage(ostream& out) {
-    out << "Usage: experiment [--legacy] CONDITION SEED | --test | --diagnose | --help\n"
-        << "Default: RNN chooses message length and when to finish dialogue.\n"
-        << "--legacy reproduces the previous fixed protocol, including D/S/C.\n"
-        << "D1 D2  independent RNNs, one or two utterances\n"
-        << "S1 S2  shared RNN, one or two utterances\n"
-        << "C1 C2  shared RNN with association, one or two utterances\n"
-        << "P N F G  failure feedback: none, interpretation, speaker, both\n"
-        << "H J    both, with language learning rate divided by 3 or 32\n"
-        << "Seeds: 0-29 for all conditions, 30-59 for G/H/J confirmation.\n";
+    out << "One run: experiment --model grounded --seed N --passes N --repeats N\n"
+        << "          --language-lr RATE --motor-lr RATE\n"
+        << "          [--suppress-utterance] [--suppress-interpretation]\n"
+        << "Each pass covers 16 tasks in both directions. Repeats are per task and direction.\n"
+        << "Rates accept decimals and fractions. Suppression applies only after failure.\n"
+        << "The RNN chooses when to end each utterance and the dialogue.\n"
+        << "Archived fixed protocols require --legacy --output STEM. For the old transfer\n"
+        << "models use --model independent|shared|associated --rounds 1|2 --lr RATE\n"
+        << "in place of grounded and its learning options.\n"
+        << "Other commands: --test, --help, --diagnose (one archived checkpoint).\n";
 }
+
+template<class T>
+T number(const string& s) {
+    T v{};
+    auto parsed=from_chars(s.data(),s.data()+s.size(),v);
+    if (parsed.ec!=errc{} || parsed.ptr!=s.data()+s.size() || !isfinite(v) || v<0)
+        throw invalid_argument("expected nonnegative number: "+s);
+    return v;
+}
+
+double rate(const string& s) {
+    auto slash=s.find('/');
+    double value=number<double>(s.substr(0,slash));
+    if (slash!=string::npos) {
+        double divisor=number<double>(s.substr(slash+1));
+        if (divisor==0) throw invalid_argument("zero denominator: "+s);
+        value/=divisor;
+    }
+    if (!isfinite(value) || value<0) throw invalid_argument("invalid learning rate: "+s);
+    return value;
+}
+
+// Use round-trippable rates so different runs cannot share an output by rounding.
+string decimal(double value) {
+    char buf[64];
+    auto result=to_chars(begin(buf),end(buf),value);
+    if (result.ec!=errc{}) throw runtime_error("cannot format learning rate");
+    return string(buf,result.ptr);
+}
+
+struct Arguments {
+    map<string,string> options;
+    Arguments(int argc, char** argv) {
+        for (int i=1;i<argc;++i) {
+            string key=argv[i], value;
+            if (key!="--legacy" && key!="--diagnose" &&
+                key!="--suppress-utterance" && key!="--suppress-interpretation") {
+                if (++i==argc || string(argv[i]).rfind("--",0)==0)
+                    throw invalid_argument("missing value for "+key);
+                value=argv[i];
+            }
+            if (!options.emplace(key,value).second) throw invalid_argument("duplicate option: "+key);
+        }
+    }
+    string take(const string& key) {
+        auto item=options.extract(key);
+        if (!item) throw invalid_argument("missing "+key+" (see --help)");
+        return item.mapped();
+    }
+    int count(const string& key) {
+        int n=number<int>(take(key));
+        if (n==0 || n>numeric_limits<int>::max()/32)
+            throw invalid_argument("invalid count for "+key);
+        return n;
+    }
+    bool flag(const string& key) { return options.erase(key); }
+    void done() const {
+        if (!options.empty()) throw invalid_argument("unexpected option: "+options.begin()->first);
+    }
+};
 
 int main(int argc, char** argv) try {
     if (argc==2 && string(argv[1])=="--test") {
         transfer::tests();
         return 0;
     }
-    if (argc==2 && string(argv[1])=="--diagnose") {
-        transfer::diagnose();
-        return 0;
-    }
     if (argc==2 && string(argv[1])=="--help") {
         usage(cout);
         return 0;
     }
-    bool legacy=argc>1 && string(argv[1])=="--legacy";
-    if (legacy) { ++argv; --argc; }
-    if (argc!=3) {
-        usage(cerr);
-        return 1;
+    Arguments args(argc,argv);
+    string model=args.take("--model");
+    int seed=number<int>(args.take("--seed"));
+    bool legacy=args.flag("--legacy");
+    string name;
+    if (legacy) {
+        // The file stem preserves historical CSV names. It never selects a learning rule.
+        name=args.take("--output");
+        if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=string::npos)
+            throw invalid_argument("invalid output stem");
     }
-    string name=argv[1], arg=argv[2];
-    int seed=0;
-    auto parsed=from_chars(arg.data(),arg.data()+arg.size(),seed);
-    bool confirm=name=="G" || name=="H" || name=="J";
-    if (parsed.ec!=errc{} || parsed.ptr!=arg.data()+arg.size() ||
-        seed<0 || seed>=(confirm ? 60 : 30))
-        throw invalid_argument("invalid seed for "+name+": "+arg);
-    if (legacy && name.size()==2 && string("DSC").find(name[0])!=string::npos &&
-        (name[1]=='1' || name[1]=='2')) {
+    if (model=="grounded") {
+        int passes=args.count("--passes"), repeats=args.count("--repeats");
+        grounded::Settings settings{rate(args.take("--language-lr")), rate(args.take("--motor-lr")),
+                                    args.flag("--suppress-utterance"), args.flag("--suppress-interpretation")};
+        args.done();
+        if (!legacy) {
+            name="grounded_language"+decimal(settings.language_lr)+"_motor"+decimal(settings.motor_lr)
+                +"_utterance"+to_string(settings.suppress_utterance)
+                +"_interpretation"+to_string(settings.suppress_interpretation)
+                +"_passes"+to_string(passes)+"_repeats"+to_string(repeats)+"_seed"+to_string(seed);
+        }
         filesystem::create_directories("raw");
-        filesystem::create_directories("checkpoints");
-        transfer::run(seed,name[1]-'0',name[0]);
-        return 0;
-    }
-    for (auto condition:grounded::conditions) {
-        if (name==string(1,condition.id)) {
-            filesystem::create_directories("raw");
-            grounded::run(seed,condition,legacy);
+        grounded::run(name,seed,passes,repeats,settings,legacy);
+    } else {
+        if (!legacy || (model!="independent" && model!="shared" && model!="associated"))
+            throw invalid_argument("unknown or incompatible model: "+model);
+        bool shared=model!="independent";
+        if (args.flag("--diagnose")) {
+            args.done();
+            transfer::diagnose(name,seed,shared);
             return 0;
         }
+        int passes=args.count("--passes"), repeats=args.count("--repeats");
+        int rounds=number<int>(args.take("--rounds"));
+        if (rounds!=1 && rounds!=2) throw invalid_argument("archived rounds must be 1 or 2");
+        double lr=rate(args.take("--lr"));
+        args.done();
+        filesystem::create_directories("raw");
+        filesystem::create_directories("checkpoints");
+        transfer::run(name,seed,rounds,shared,model=="associated",lr,passes,repeats);
     }
-    throw invalid_argument("unknown condition: "+name+" (see --help)");
 } catch (const exception& e) {
     cerr << e.what() << endl;
     return 1;

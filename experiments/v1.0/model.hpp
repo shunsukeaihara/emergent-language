@@ -11,8 +11,10 @@ namespace grounded {
 using namespace std;
 using Language = Network<6,7>;
 const bool trace_dialogue=std::getenv("DIALOGUE_TRACE")!=nullptr;
-constexpr double rate=1.0/5;
-constexpr int trials=32*3100;
+struct Settings {
+    double language_lr, motor_lr;
+    bool suppress_utterance, suppress_interpretation;
+};
 double bit(int x,int mask) { return (x&mask) ? 1 : -1; }
 int change(int x,int a) {
     int mask = a<2 ? 2 : 1;
@@ -26,6 +28,7 @@ int draw(const array<double,N>& p, Stream& rng, bool greedy) {
 }
 
 struct Motor {
+    double step{};
     array<Vec<5>,5> w{};
     Vec<5> input(int x,int target) const {
         return {bit(x,2), bit(x,1), bit(target,2), bit(target,1), 1};
@@ -43,7 +46,7 @@ struct Motor {
         if (x==y && a!=4) return;
         auto u=input(x,y), p=probabilities(x,y);
         for (int i=0;i<5;++i) for (int j=0;j<5;++j)
-            w[i][j]+=rate*((i==a)-p[i])*u[j];
+            w[i][j]+=step*((i==a)-p[i])*u[j];
     }
     int act(int x,int target,Stream rng,bool learn,bool greedy=false,string* writes=nullptr) {
         bool seen[4]={};
@@ -62,7 +65,7 @@ struct Motor {
 
 struct Agent {
     Language net;
-    double step = rate;
+    double step{};
     Motor motor;
     void init(Engine& rng) {
         net.init(rng);
@@ -146,6 +149,12 @@ struct Agent {
         return p;
     }
 
+    int respond(int x,const string& msg,Engine& hand,bool train,int& target,string* writes=nullptr) {
+        Stream rng{hand()};
+        target=sample(hear(x,msg),rng);
+        return motor.act(x,target,{hand()},train,false,writes);
+    }
+
     void update(int x,int y,const string& msg,bool success,bool negative,int failed_goal) {
         if (!success && !negative && failed_goal<0) return;
         if (failed_goal>=0) say(x,failed_goal,{0},false,&msg,true);
@@ -163,9 +172,9 @@ struct Agent {
 };
 
 using Pair=array<Agent,2>;
-void evaluate(Pair& agents,int seed,int phase,ostream& out) {
-    Engine rng(1000+seed+phase*100);
-    for (int i=0;i<32*(phase==2?1:160);++i) {
+void evaluate(Pair& agents,int seed,int phase,int repeats,ostream& out) {
+    Engine rng(1000ULL+seed+phase*100);
+    for (int i=0;i<32*(phase==2?1:repeats);++i) {
         bool greedy=phase==2;
         int x=i/8%4, g=i/2%4;
         auto& a=agents[i%2];
@@ -183,22 +192,6 @@ void evaluate(Pair& agents,int seed,int phase,ostream& out) {
     }
 }
 
-struct Condition {
-    char id;
-    bool negative;  // adjust interpretation after failure
-    bool feedback;  // suppress failed utterance for the speaker
-    int divisor;    // language learning rate relative to the motor rate
-};
-
-constexpr Condition conditions[] = {
-    {'P', false, false, 1},
-    {'N', true,  false, 1},
-    {'F', false, true,  1},
-    {'G', true,  true,  1},
-    {'H', true,  true,  3},
-    {'J', true,  true, 32},
-};
-
 struct Turn {
     int state;
     string message;
@@ -215,7 +208,7 @@ struct Dialogue {
 };
 
 Dialogue converse(Agent& speaker,Agent& listener,int x,int g,
-                  Engine& voice,Engine& hand,const Condition& condition,bool train,
+                  Engine& voice,Engine& hand,const Settings& settings,bool train,
                   vector<ObservedTurn>* observed=nullptr) {
     Dialogue result{x,x};
     vector<Turn> history;
@@ -223,11 +216,9 @@ Dialogue converse(Agent& speaker,Agent& listener,int x,int g,
         auto msg=speaker.say(x,g,{voice()});
         if (train) history.push_back({x,msg});
         if (msg.empty()) break;
-        Stream rng{hand()};
-        int target=sample(listener.hear(x,msg),rng);
-        int before=x;
+        int before=x, target;
         string writes;
-        x=listener.motor.act(x,target,{hand()},train,false,observed ? &writes : nullptr);
+        x=listener.respond(x,msg,hand,train,target,observed ? &writes : nullptr);
         if (observed) observed->push_back({before,target,x,msg,std::move(writes)});
         if (!result.turns) result.first=x;
         ++result.turns;
@@ -240,30 +231,31 @@ Dialogue converse(Agent& speaker,Agent& listener,int x,int g,
     // Only the final state determines the shared reward. Before this point
     // neither agent receives a success signal, even if the goal was visited.
     bool success=x==g;
-    if (success || condition.feedback) {
+    if (success || settings.suppress_utterance) {
         for (const auto& t:history)
             speaker.say(t.state,g,{0},false,&t.message,!success,1.0/history.size());
     }
-    if (result.turns && (success || condition.negative)) {
+    if (result.turns && (success || settings.suppress_interpretation)) {
         const auto& last=history[result.turns-1];
         speaker.hear(last.state,last.message,x,success);
-        listener.update(last.state,x,last.message,success,condition.negative,-1);
+        listener.update(last.state,x,last.message,success,settings.suppress_interpretation,-1);
     }
     speaker.apply();
     return result;
 }
 
-void evaluate_dialogue(Pair& pair,int seed,int phase,Condition condition,ostream* out,ostream* log=nullptr) {
-    Engine rng(1000+seed+phase*100);
+void evaluate_dialogue(Pair& pair,int seed,int phase,int repeats,const Settings& settings,
+                       ostream* out,ostream* log=nullptr) {
+    Engine rng(1000ULL+seed+phase*100);
     size_t successes=0, turns=0, symbols=0, longest=0, most=0, silent=0;
-    for (int i=0;i<32*160;++i) {
+    for (int i=0;i<32*repeats;++i) {
         int x=i/8%4, g=i/2%4;
         Agent& a=pair[i%2];
         Language::Run r(a.net,false);
         a.start(r,x,g);
         double stop=r.probabilities(3)[2];
         vector<ObservedTurn> observed;
-        auto d=converse(a,pair[1-i%2],x,g,rng,rng,condition,false,log ? &observed : nullptr);
+        auto d=converse(a,pair[1-i%2],x,g,rng,rng,settings,false,log ? &observed : nullptr);
         if (log) {
             size_t turn=0;
             for (const auto& t:observed) {
@@ -282,37 +274,56 @@ void evaluate_dialogue(Pair& pair,int seed,int phase,Condition condition,ostream
         longest=max(longest,d.longest);
         most=max(most,d.turns);
     }
-    cout<<(out ? (phase ? "after" : "before") : "snapshot")<<" success="<<successes<<"/5120"
+    cout<<(out ? (phase ? "after" : "before") : "snapshot")<<" success="<<successes<<"/"<<32*repeats
         <<" silent="<<silent<<" turns="<<turns<<" symbols="<<symbols
         <<" max_turns="<<most<<" max_length="<<longest<<endl;
 }
 
-void run(int seed, Condition condition, bool legacy) {
-    auto [id, negative, feedback, divisor] = condition;
-    string name=string(1,id)+to_string(seed);
+// Replay after all ordinary evaluations. There is no speaker or goal in this probe.
+void replay_boundaries(Pair& pair,int seed,int repeats,ostream& out) {
+    Engine rng(2000ULL+seed);
+    out<<"listener,symbol,repeat,joined,intermediate,split\n";
+    for (int listener=0;listener<2;++listener) {
+        auto& agent=pair[listener];
+        for (char c : {'a','b'}) for (int i=0;i<repeats;++i) {
+            Engine paired=rng;
+            int target;
+            int joined=agent.respond(3,string(2,c),paired,false,target);
+            int mid=agent.respond(3,string(1,c),rng,false,target);
+            int split=agent.respond(mid,string(1,c),rng,false,target);
+            out<<listener<<','<<c<<','<<i<<','<<joined<<','<<mid<<','<<split<<'\n';
+        }
+    }
+}
+
+void run(const string& name, int seed, int passes, int repeats, const Settings& settings, bool legacy) {
     ofstream out;
     out.exceptions(ios::failbit|ios::badbit);
     const string path=(legacy ? "raw/" : "raw/dialogue-")+name+".csv";
     out.open(path+".partial");
     if (legacy) out<<"phase,role,x,g,msg,guess,end,self,echo,back\n";
     else out<<"phase,role,x,g,first,end,turns,symbols,longest,stop_probability\n";
-    Engine init(seed),order(4000+seed), choices[2]={Engine(5000+seed),Engine(6000+seed)};
+    Engine init(seed),order(4000ULL+seed), choices[2]={Engine(5000ULL+seed),Engine(6000ULL+seed)};
     Pair pair;
-    for (auto& a:pair) { a.init(init); a.step=rate/divisor; a.legacy=legacy; }
-    if (legacy) evaluate(pair,seed,0,out);
-    else evaluate_dialogue(pair,seed,0,condition,&out);
+    for (auto& a:pair) {
+        a.init(init);
+        a.step=settings.language_lr;
+        a.motor.step=settings.motor_lr;
+        a.legacy=legacy;
+    }
+    if (legacy) evaluate(pair,seed,0,repeats,out);
+    else evaluate_dialogue(pair,seed,0,repeats,settings,&out);
     auto record=[&](const string& label,ostream* summary) {
         const string trace_path="raw/turns-"+label+".csv";
         ofstream log;
         log.exceptions(ios::failbit|ios::badbit);
         log.open(trace_path+".partial");
         log<<"trial,turn,role,initial,goal,before,message,guess,writes,after\n";
-        evaluate_dialogue(pair,seed,1,condition,summary,&log);
+        evaluate_dialogue(pair,seed,1,repeats,settings,summary,&log);
         log.close();
         filesystem::rename(trace_path+".partial",trace_path);
     };
     int wins=0;
-    constexpr int passes=trials/32;
     int next_probe=(passes+1)/2;
     for (int t=0;t<passes;++t) {
         int task[2][16];
@@ -326,7 +337,7 @@ void run(int seed, Condition condition, bool legacy) {
             int j=task[i%2][i/2],x=j/4,g=j%4;
             if (!legacy) {
                 if (trace_dialogue) clog<<"trial="<<32*t+i<<'\n';
-                auto d=converse(a,b,x,g,choices[i%2],choices[1-i%2],condition,true);
+                auto d=converse(a,b,x,g,choices[i%2],choices[1-i%2],settings,true);
                 wins+=d.end==g;
                 continue;
             }
@@ -335,8 +346,8 @@ void run(int seed, Condition condition, bool legacy) {
             int u=sample(b.hear(x,m),listener);
             int y=b.motor.act(x,u,{choices[1-i%2]()},true);
             wins+=y==g;
-            a.update(x,y,m,y==g,negative,feedback && y!=g ? g : -1);
-            b.update(x,y,m,y==g,negative,-1);
+            a.update(x,y,m,y==g,settings.suppress_interpretation,settings.suppress_utterance && y!=g ? g : -1);
+            b.update(x,y,m,y==g,settings.suppress_interpretation,-1);
         }
         // Bisect the remaining training interval without touching its RNGs.
         if (!legacy && t+1==next_probe && next_probe<passes) {
@@ -345,14 +356,21 @@ void run(int seed, Condition condition, bool legacy) {
         }
     }
     if (legacy) {
-        evaluate(pair,seed,1,out);
-        evaluate(pair,seed,2,out);
+        evaluate(pair,seed,1,repeats,out);
+        evaluate(pair,seed,2,repeats,out);
     } else {
         record(name,&out);
+        const string probe_path="raw/boundaries-"+name+".csv";
+        ofstream probe;
+        probe.exceptions(ios::failbit|ios::badbit);
+        probe.open(probe_path+".partial");
+        replay_boundaries(pair,seed,repeats,probe);
+        probe.close();
+        filesystem::rename(probe_path+".partial",probe_path);
     }
     out.close();
     filesystem::rename(path+".partial",path);
-    cout<<name<<" training "<<wins<<"/"<<trials<<endl;
+    cout<<name<<" training "<<wins<<"/"<<32*passes<<endl;
 }
 
 } // namespace grounded

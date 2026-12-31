@@ -52,13 +52,13 @@ struct Network {
         glorot(V, O, H);
     }
 
-    void update(int t) {
+    void update(int t, double lr) {
         const double m_scale = 1 - std::pow(0.9, t);
         const double v_scale = 1 - std::pow(0.999, t);
         for (size_t i = 0; i < w.size(); ++i) {
             m[i] = 0.9*m[i] + 0.1*grad[i];
             v[i] = 0.999*v[i] + 0.001*grad[i]*grad[i];
-            w[i] -= 0.001 * (m[i]/m_scale) / (std::sqrt(v[i]/v_scale) + 1e-8);
+            w[i] -= lr * (m[i]/m_scale) / (std::sqrt(v[i]/v_scale) + 1e-8);
             if (!std::isfinite(w[i])) throw std::runtime_error("nonfinite Adam update");
         }
         grad.fill(0);
