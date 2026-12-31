@@ -1,0 +1,7 @@
+CXXFLAGS = -std=c++17 -O3 -Wall -Wextra -Wpedantic -ffp-contract=off
+build/experiment: experiment.cpp math.hpp model.hpp simulation.hpp tests.hpp ../v1.0/model.hpp ../v1.0/rnn.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) experiment.cpp -o $@
+test: build/experiment
+	./build/experiment test
+	bash -n run.sh

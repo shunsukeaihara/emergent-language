@@ -1,0 +1,264 @@
+#pragma once
+#include "model.hpp"
+using Message = Model::Message;
+struct Trial {
+  int i, j, x, g;
+};
+vector<Trial> schedule(Config c, int round) {
+  vector<Trial> trials;
+  for (int k = 0; k < c.dialogs + c.solo; k++) {
+    int block = round * c.dialogs + k;
+    Engine partners((uint64_t(c.seed) << 32) + 1000 + block / 2);
+    array<int, 16> tasks;
+    iota(tasks.begin(), tasks.end(), 0);
+    shuffle(tasks.begin(), tasks.end(), partners);
+    for (int t = 0; t < 16; t++)
+      for (int i = 0; i < c.n; i++) {
+        int shift = c.n == 2 ? 1 : 1 + ((t < 8) ^ (block % 2));
+        int j = k == c.dialogs ? i : (i + shift) % c.n;
+        trials.push_back({i, j, tasks[t] / 4, tasks[t] % 4});
+      }
+  }
+  Engine order((uint64_t(c.seed) << 32) + round);
+  shuffle(trials.begin(), trials.end(), order);
+  return trials;
+}
+double reward(int x, int g, long t) { return x == g ? pow(.99, t) : -1; }
+struct Timing {
+  long ns = 0, events = 0, units = 0;
+  map<int, vector<long>> samples;
+  void add(long elapsed, int len) {
+    ns += elapsed;
+    events++;
+    units += len;
+    samples[len].push_back(elapsed);
+  }
+};
+long cpu() {
+  timespec t;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+  return t.tv_sec * 1000000000L + t.tv_nsec;
+}
+struct Stats {
+  long n = 0, first = 0, last = 0, fast = 0, time = 0, silent = 0, empty = 0,
+       unchanged = 0, repeated = 0, lost = 0, turns = 0;
+  void write(ostream &o) const {
+    o << n << ' ' << first << ' ' << last << ' ' << fast << ' ' << time << ' '
+      << silent << ' ' << empty << ' ' << unchanged << ' ' << repeated << ' '
+      << lost << ' ' << turns;
+  }
+};
+struct Record {
+  Z before, after;
+  Message msg;
+};
+struct Distances {
+  long n = 0;
+  double sum = 0, baseline = 0;
+  void add(const vector<Record> &data) {
+    set<Message> unique;
+    Z a{}, b{};
+    double d = 0, va = 0, vb = 0;
+    if (data.empty())
+      return;
+    for (auto &r : data) {
+      unique.insert(r.msg);
+      a = a + r.before;
+      b = b + r.after;
+    }
+    a = (1. / data.size()) * a;
+    b = (1. / data.size()) * b;
+    for (auto &r : data) {
+      auto norm = [](Z z) { return dot(z, z).x / 4; };
+      d += norm(r.before - r.after);
+      va += norm(r.before - a);
+      vb += norm(r.after - b);
+    }
+    if (unique.size() < 2 || va < 1e-25 || vb < 1e-25)
+      return;
+    n += data.size();
+    sum += d;
+    baseline += va + vb + data.size() * dot(a - b, a - b).x / 4;
+  }
+};
+struct Experience {
+  Params grad{};
+  double payoff;
+};
+struct Simulation {
+  Config c;
+  vector<Model> agents;
+  Random dialogue, solo, common, other, self;
+  long total = 0, soloTime = 0, observations[3]{}, choices[3]{}, wins = 0,
+       trials = 0;
+  double returns = 0, gradSq = 0, updateSq = 0;
+  Timing gen, read, action, update;
+  Stats stats[2][2][3][3]{};
+  vector<Record> records[3][4];
+  Simulation(Config c)
+      : c(c), dialogue(key(1)), solo(key(2)), common(key(3)), other(key(4)),
+        self(key(5)) {
+    Engine init(key(6));
+    for (int i = 0; i < c.n; i++)
+      agents.emplace_back(c, init);
+  }
+  uint64_t key(int k) const { return (uint64_t(c.seed) << 32) + k * 1000000; }
+  Message speak(int i, int x, int g, Random &r, Params *grad,
+                Z *before = nullptr) {
+    long t = cpu();
+    Model &m = agents[i];
+    m.start(grad);
+    V score;
+    Z z = m.intent(x, g);
+    if (before)
+      *before = z;
+    auto msg = m.say(x, z, r, score);
+    if (grad) {
+      m.backward(score, *grad);
+      gen.add(cpu() - t, msg.size() - 1);
+      choices[i] += msg.size();
+    }
+    return msg;
+  }
+  int respond(int j, int x, const Message &msg, Random &r, int &writes,
+              Params *grad, Z *after = nullptr, int goal = -1) {
+    long t = cpu();
+    Model &m = agents[j];
+    m.start(grad);
+    V score;
+    Z z = goal < 0 ? m.listen(x, msg, r, score) : m.intent(x, goal);
+    if (after)
+      *after = z;
+    if (grad && goal < 0) {
+      read.add(cpu() - t, msg.size() - 1);
+      t = cpu();
+    }
+    x = m.act(x, z, r, score, writes);
+    if (grad) {
+      m.backward(score, *grad);
+      action.add(cpu() - t, writes);
+      choices[j] += writes + 1;
+    }
+    return x;
+  }
+  void train(int round) {
+    vector<Experience> batch[3];
+    for (auto [i, j, x, g] : schedule(c, round)) {
+      Experience a{}, b{};
+      long time = 0;
+      if (i == j) {
+        int w = 0;
+        x = respond(i, x, {}, solo, w, &a.grad, nullptr, g);
+        time = w;
+        soloTime += time;
+      } else
+        while (true) {
+          auto msg = speak(i, x, g, dialogue, &a.grad);
+          if (msg.size() == 1)
+            break;
+          int w = 0;
+          x = respond(j, x, msg, dialogue, w, &b.grad);
+          time += msg.size() - 1 + w;
+        }
+      total += time;
+      wins += x == g;
+      trials++;
+      a.payoff = b.payoff = reward(x, g, time);
+      returns += a.payoff;
+      batch[i].push_back(a);
+      if (i != j)
+        batch[j].push_back(b);
+    }
+    long t = cpu();
+    for (int i = 0; i < c.n; i++) {
+      double n = batch[i].size(), sum = 0;
+      observations[i] += n;
+      for (auto &e : batch[i])
+        sum += e.payoff;
+      Params gradient{};
+      for (auto &e : batch[i]) {
+        double factor = (e.payoff - (sum - e.payoff) / (n - 1)) / n;
+        for (int k = 0; k < Size; k++)
+          gradient[k] += factor * e.grad[k];
+      }
+      for (int k = 0; k < Size; k++) {
+        double &v = agents[i].weights[k];
+        double old = v;
+        v += gradient[k] / 60;
+        check(isfinite(v));
+        gradSq += gradient[k] * gradient[k];
+        updateSq += (v - old) * (v - old);
+      }
+    }
+    update.add(cpu() - t, c.n);
+  }
+  void branch(Trial trial, int own, Message msg, Z before, bool log) {
+    auto [i, j, x, g] = trial;
+    Random &r = own ? self : other;
+    Stats &s = stats[x == g][own][i][j];
+    s.n++;
+    s.silent += msg.size() == 1;
+    long time = 0;
+    Message prev;
+    while (msg.size() > 1) {
+      int w = 0;
+      Z after;
+      int y = respond(own ? i : j, x, msg, r, w, nullptr, &after);
+      if (prev.empty()) {
+        s.first += y == g;
+        if (own && log && x != g)
+          records[i][x].push_back({before, after, msg});
+      }
+      s.turns++;
+      s.empty += !w;
+      s.unchanged += x == y;
+      s.repeated += msg == prev;
+      s.lost += x == g && y != g;
+      time += msg.size() - 1 + w;
+      x = y;
+      prev = move(msg);
+      msg = speak(i, x, g, r, nullptr);
+    }
+    if (prev.empty())
+      s.first += x == g;
+    s.time += time;
+    s.last += x == g;
+    s.fast += x == g && time <= 6;
+  }
+  Stats aggregate(int own) const {
+    Stats a;
+    for (auto &row : stats[0][own])
+      for (auto &s : row) {
+        a.n += s.n;
+        a.first += s.first;
+        a.last += s.last;
+        a.fast += s.fast;
+        a.time += s.time;
+      }
+    return a;
+  }
+  bool evaluate(int repeats = 160, bool log = true) {
+    for (int k = 0; k < repeats; k++) {
+      for (int x = 0; x < 4; x++)
+        for (int g = 0; g < 4; g++)
+          for (int i = 0; i < c.n; i++) {
+            int j = (i + 1 + k % (c.n - 1)) % c.n;
+            Z before;
+            auto msg = speak(i, x, g, common, nullptr, &before);
+            for (int own : {0, 1})
+              branch({i, j, x, g}, own, msg, before, log);
+          }
+      for (int own : {0, 1}) {
+        auto s = aggregate(own);
+        if (s.n - s.fast > 12 * c.n * repeats / 10)
+          return false;
+      }
+    }
+    for (int own : {0, 1}) {
+      auto s = aggregate(own);
+      if (!s.last || s.time > 4 * s.last)
+        return false;
+    }
+    return true;
+  }
+};
