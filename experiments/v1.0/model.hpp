@@ -558,16 +558,50 @@ void evaluate(Pair& pair,int seed,int repeats,int pass,Reward reward,ostream& pr
             <<turns<<','<<symbols<<','<<most<<','<<longest<<','<<steps<<endl;
 }
 
-void run(const string& name,int seed,int passes,int repeats,double lr,Reward reward) {
+// Between balanced passes SGD has no pending gradients or optimizer state.
+struct Training {
+    Pair pair;
+    Engine order;
+    array<Engine,2> choices;
+    int wins=0;
+
+    explicit Training(int seed) : order(4000ULL+seed), choices{Engine(5000ULL+seed),Engine(6000ULL+seed)} {
+        Engine init(seed);
+        for (auto& a:pair) a.net.init(init);
+    }
+
+    void save(ostream& out,const string& id) const {
+        out<<"direct-v1 "<<id<<' '<<wins<<'\n'<<setprecision(numeric_limits<double>::max_digits10);
+        for (auto& a:pair) for (double w:a.net.w) out<<w<<'\n';
+        out<<order<<'\n'<<choices[0]<<'\n'<<choices[1]<<'\n';
+    }
+
+    void restore(istream& in,const string& id,int pass) {
+        string version,key;
+        if (!(in>>version>>key>>wins) || version!="direct-v1" || key!=id || wins<0 || wins>batch*pass)
+            throw runtime_error("missing or incompatible checkpoint: "+id);
+        for (auto& a:pair) for (double& w:a.net.w)
+            if (!(in>>w) || !isfinite(w)) throw runtime_error("invalid weights: "+id);
+        if (!(in>>order>>choices[0]>>choices[1]) || !(in>>ws).eof())
+            throw runtime_error("invalid RNG state: "+id);
+    }
+};
+
+void run(const string& name,int seed,int passes,int repeats,double lr,Reward reward,
+         const string& config,int from) {
+    Training training(seed);
+    auto& [pair,order,choices,total]=training;
+    auto key=[&](int t) { return config+"_seed"+to_string(seed)+"_at"+to_string(t); };
+    if (from>0) {
+        ifstream in("checkpoints/"+key(from)+".txt");
+        training.restore(in,key(from),from);
+    }
     const string curve="raw/progress-"+name+".csv";
     ofstream progress;
     progress.exceptions(ios::failbit|ios::badbit);
     progress.open(curve+".partial");
     progress<<"pass,trials,first,success,silent,turns,symbols,max_turns,max_length,steps\n";
-    Engine init(seed),order(4000ULL+seed),choices[2]={Engine(5000ULL+seed),Engine(6000ULL+seed)};
-    Pair pair;
-    for (auto& a:pair) a.net.init(init);
-    evaluate(pair,seed,repeats,0,reward,progress);
+    if (from<0) evaluate(pair,seed,repeats,0,reward,progress);
     auto snapshot=[&](int t) {
         string suffix=name+"_at"+to_string(t)+".csv";
         string summary="raw/dialogue-"+suffix,turns="raw/turns-"+suffix;
@@ -583,8 +617,7 @@ void run(const string& name,int seed,int passes,int repeats,double lr,Reward rew
         for (auto& path:{turns,summary}) filesystem::rename(path+".partial",path);
     };
     int next_probe=(passes+1)/2;
-    int total=0;
-    for (int t=1;t<=passes;++t) {
+    for (int t=max(0,from)+1;t<=passes;++t) {
         auto task=grounded::shuffled_tasks(order);
         int wins=0;
         double reward_sum=0;
@@ -603,10 +636,21 @@ void run(const string& name,int seed,int passes,int repeats,double lr,Reward rew
                 <<" symbols="<<symbols<<" longest="<<longest<<" reward="<<reward_sum<<endl;
         total+=wins;
         for (auto& a:pair) a.update(reward_sum,lr);
+        if (from>=0 && t!=passes) continue;
         if (t==passes || t==(passes+7)/8 || t==(passes+3)/4 || t==(passes+1)/2)
             snapshot(t);
         else if (t==next_probe) evaluate(pair,seed,repeats,t,reward,progress);
         if (t==next_probe) next_probe+=(passes-t+1)/2;
+    }
+    if (from>=0) {
+        filesystem::create_directories("checkpoints");
+        string path="checkpoints/"+key(passes)+".txt";
+        ofstream out;
+        out.exceptions(ios::failbit|ios::badbit);
+        out.open(path+".partial");
+        training.save(out,key(passes));
+        out.close();
+        filesystem::rename(path+".partial",path);
     }
     progress.close();
     filesystem::rename(curve+".partial",curve);

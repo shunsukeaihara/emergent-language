@@ -371,6 +371,7 @@ void diagnose(const string& name, int seed, bool shared) {
 
 void usage(ostream& out) {
     out << "One run: experiment --model direct --lr RATE [--gamma RATE] [--failure-reward VALUE] --seed N --passes N --repeats N\n"
+        << "With --from-pass N, resume from N (0 starts fresh), evaluate and save at --passes.\n"
         << "Direct: one recurrent core per agent and separate speech/action outputs.\n"
         << "Success reward: gamma^(symbols + writes), 0 < gamma <= 1 (default 1).\n"
         << "Failure reward: fixed nonpositive value (default 0), independent of time.\n"
@@ -477,13 +478,17 @@ int main(int argc, char** argv) try {
             failure=s.rfind("-",0)==0 ? -rate(s.substr(1)) : rate(s);
             if (failure>0) throw invalid_argument("expected --failure-reward <= 0");
         }
+        int from=args.options.count("--from-pass") ? number<int>(args.take("--from-pass")) : -1;
+        if (from>=passes) throw invalid_argument("--from-pass must precede --passes");
         args.done();
         // Keep the original filenames for the zero-reward control.
         name="direct_lr"+decimal(lr)+"_gamma"+decimal(gamma)
-            +(failure==0 ? "" : "_failure"+decimal(failure))
+            +(failure==0 ? "" : "_failure"+decimal(failure));
+        string config=name;
+        name+=(from<0 ? "" : "_from"+to_string(from))
             +"_passes"+to_string(passes)+"_repeats"+to_string(repeats);
         filesystem::create_directories("raw");
-        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr,{gamma,failure});
+        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr,{gamma,failure},config,from);
     } else if (model=="grounded") {
         int passes=args.count("--passes"), repeats=args.count("--repeats");
         grounded::Settings settings{rate(args.take("--language-lr")), rate(args.take("--motor-lr")),

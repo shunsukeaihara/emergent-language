@@ -12,6 +12,9 @@ settings=(
     --model direct --lr "$LR" --gamma "$GAMMA" --failure-reward "$FAILURE_REWARD"
     --passes "$PASSES" --repeats 160
 )
+if [[ -n ${FROM_PASS:-} ]]; then
+    settings+=(--from-pass "$FROM_PASS")
+fi
 seeds=({0..29})
 
 case "${1:-}" in
@@ -36,8 +39,11 @@ run_seed() {
     local seed=$1 status=0
     local cmd=(./build/experiment "${settings[@]}" --seed "$seed")
     printf 'start cpu=%s %s\n' "${CPU_SECONDS:-unlimited}" "${cmd[*]}" >>raw/runs.log
-    local child elapsed trace="raw/training-lr${LR//\//_}-gamma${GAMMA//\//_}-failure${FAILURE_REWARD//\//_}-passes${PASSES//\//_}-seed${seed}.log"
-    DIALOGUE_TRACE=1 "${cmd[@]}" 2>"$trace" &
+    local child elapsed trace="raw/training-lr${LR//\//_}-gamma${GAMMA//\//_}-failure${FAILURE_REWARD//\//_}${FROM_PASS:+-from$FROM_PASS}-passes${PASSES//\//_}-seed${seed}.log"
+    if [[ -z ${FROM_PASS:-} || ${TRACE:-0} == 1 ]]; then
+        export DIALOGUE_TRACE=1
+    fi
+    "${cmd[@]}" 2>"$trace" &
     child=$!
     if [[ -n ${CPU_SECONDS:-} ]]; then
         # Some containers accept RLIMIT_CPU but never deliver SIGXCPU.
