@@ -4,9 +4,13 @@ cd "$(dirname "$0")"
 out=raw/curves
 limits=()
 if (( $# )); then
-  [[ $# == 1 && $1 == --limited ]] || exit 2
+  [[ $# == 1 && ( $1 == --limited || $1 == --trace-final ) ]] || exit 2
   out=raw/limited
   limits=(--max-message 16 --max-time 64)
+  if [[ $1 == --trace-final ]]; then
+    out=raw/traces
+    limits+=(--trace-final)
+  fi
 fi
 mkdir -p "$out"
 sha256sum Makefile *.hpp *.cpp curves.sh ../v1.0/{model,rnn}.hpp >"$out/version"

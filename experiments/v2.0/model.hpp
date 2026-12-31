@@ -153,12 +153,15 @@ struct Model {
     return linear<3>(D, a, D + 15);
   }
   int act(int x, Z z, Random &r, V &score, int &writes,
-          long remaining = numeric_limits<long>::max()) {
+          long remaining = numeric_limits<long>::max(),
+          ostream *trace = nullptr) {
     Z h = env(x);
     while (true) {
       int a = choose(probs(preference(h, z)), r.actions, score);
       if (a == 4)
         return x;
+      if (trace)
+        *trace << a;
       if (writes == remaining)
         return -1; // Chosen but never executed.
       x = grounded::change(x, a);

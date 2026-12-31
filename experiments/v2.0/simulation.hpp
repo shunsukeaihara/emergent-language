@@ -132,7 +132,8 @@ struct Simulation {
     return msg;
   }
   int respond(int j, int x, const Message &msg, Random &r, int &writes,
-              Params *grad, Z *after = nullptr, int goal = -1, long time = 0) {
+              Params *grad, Z *after = nullptr, int goal = -1, long time = 0,
+              ostream *trace = nullptr) {
     long t = cpu();
     Model &m = agents[j];
     m.start(grad);
@@ -145,7 +146,8 @@ struct Simulation {
       t = cpu();
     }
     x = m.act(x, z, r, score, writes,
-              goal < 0 ? c.remaining(time) : numeric_limits<long>::max());
+              goal < 0 ? c.remaining(time) : numeric_limits<long>::max(),
+              trace);
     if (grad) {
       m.backward(score, *grad);
       action.add(cpu() - t, writes);
@@ -214,15 +216,26 @@ struct Simulation {
     }
     update.add(cpu() - t, c.n);
   }
-  void branch(Trial trial, int own, Message msg, Z before, bool log) {
+  void branch(Trial trial, int own, Message msg, Z before, bool log,
+              ostream *trace = nullptr, Random *paired = nullptr) {
     auto [i, j, x, g] = trial;
-    Random &r = own ? self : other;
-    Stats &s = stats[x == g][own][i][j];
+    Random &r = paired ? *paired : (own ? self : other);
+    Stats scratch;
+    Stats &s = paired ? scratch : stats[x == g][own][i][j];
     s.n++;
     s.silent += msg.size() == 1 && msg.back() == 2;
     long time = 0;
     Message prev;
     while (true) {
+      if (trace) {
+        *trace << " ";
+        for (size_t k = 0; k + 1 < msg.size(); k++)
+          *trace << char('a' + msg[k]);
+        if (msg.back() != 2)
+          *trace << "!" << char('a' + msg.back());
+        else
+          *trace << (msg.size() == 1 ? "." : ":");
+      }
       time += msg.size() - 1;
       if (msg.back() != 2) {
         s.cuts.speech(c, msg);
@@ -233,7 +246,8 @@ struct Simulation {
         break;
       int w = 0;
       Z after;
-      int y = respond(own ? i : j, x, msg, r, w, nullptr, &after, -1, time);
+      int y =
+          respond(own ? i : j, x, msg, r, w, nullptr, &after, -1, time, trace);
       time += w;
       if (y < 0) {
         s.cuts.dialogue++;
@@ -272,7 +286,8 @@ struct Simulation {
       }
     return a;
   }
-  bool evaluate(int repeats = 160, bool log = true, bool early = true) {
+  bool evaluate(int repeats = 160, bool log = true, bool early = true,
+                ostream *trace = nullptr) {
     for (int k = 0; k < repeats; k++) {
       for (int x = 0; x < 4; x++)
         for (int g = 0; g < 4; g++)
@@ -280,8 +295,18 @@ struct Simulation {
             int j = (i + 1 + k % (c.n - 1)) % c.n;
             Z before;
             auto msg = speak(i, x, g, common, nullptr, &before);
-            for (int own : {0, 1})
-              branch({i, j, x, g}, own, msg, before, log);
+            // Replay self using the other branch's pre-trial streams. Its
+            // draws and statistics never enter the original evaluation.
+            Random paired = other;
+            for (int mode = 0; mode < (trace ? 3 : 2); mode++) {
+              if (trace)
+                *trace << "trace " << k << " " << x << " " << g << " " << i
+                       << " " << j << " " << mode;
+              branch({i, j, x, g}, mode != 0, msg, before, log && mode != 2,
+                     trace, mode == 2 ? &paired : nullptr);
+              if (trace)
+                *trace << '\n';
+            }
           }
       for (int own : {0, 1}) {
         auto s = aggregate(own);

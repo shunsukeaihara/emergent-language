@@ -6,7 +6,7 @@ int number(string s) {
   check(n == s.size());
   return v;
 }
-void curve(Config c, const vector<int> &points) {
+void curve(Config c, const vector<int> &points, bool trace) {
   Simulation train(c);
   int round = 0;
   for (int target : points) {
@@ -28,7 +28,8 @@ void curve(Config c, const vector<int> &points) {
       }
       w = train.agents[i].weights;
     }
-    frozen.evaluate(160, false, false);
+    frozen.evaluate(160, false, false,
+                    trace && target == points.back() ? &cout : nullptr);
     cout << "point " << round << " " << train.trials << " " << train.total
          << " " << train.wins << " " << train.returns << " " << train.gradSq
          << " " << train.updateSq << " " << train.returns - returns << " "
@@ -65,9 +66,13 @@ int main(int argc, char **argv) try {
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
   int arg = 9;
-  bool message = false, time = false;
+  bool message = false, time = false, trace = false;
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
+    if (flag == "--trace-final" && !trace) {
+      trace = true;
+      continue;
+    }
     check(arg < argc);
     if (flag == "--max-message" && !message) {
       message = true;
@@ -91,7 +96,7 @@ int main(int argc, char **argv) try {
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);
     }
-    curve(c, points);
+    curve(c, points, trace);
     return 0;
   }
   Simulation s(c);
