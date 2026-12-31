@@ -36,7 +36,7 @@ struct Timing {
 };
 long cpu() {
   timespec t;
-  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
   return t.tv_sec * 1000000000L + t.tv_nsec;
 }
 struct Stats {
