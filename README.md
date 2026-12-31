@@ -23,4 +23,4 @@
 
 ## 実験計画と記録
 
-[実験計画 v1.1](docs/experiment-plan-v1.1.md) にモデルの仕様、検証方法、比較する条件と実施順をまとめる。実験の進め方と記録方法は [AGENTS.md](AGENTS.md) に従う。
+[実験計画 v1.0](docs/experiment-plan-v1.0.md) にモデルの仕様、検証方法、比較する条件と実施順をまとめる。実験の進め方と記録方法は [AGENTS.md](AGENTS.md) に従う。
