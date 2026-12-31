@@ -164,8 +164,9 @@ void tests() {
       for (int solo = 0; solo <= 2 - dialogs; solo++) {
         Config c{"rnn", "map", "none", 1, n, dialogs, solo, 7};
         c.validate();
+        c.independentPartners = true;
         int pairs[3][3][16]{};
-        for (int round : {0, 1}) {
+        for (int round : {9998, 9999}) {
           int counts[3][16][3]{};
           for (auto [i, j, x, g] : schedule(c, round)) {
             int t = x * 4 + g;

@@ -6,7 +6,7 @@ int number(string s) {
   check(n == s.size());
   return v;
 }
-void curve(Config c, const vector<int> &points, bool trace) {
+void curve(Config c, const vector<int> &points, bool trace, bool counts) {
   Simulation train(c);
   int round = 0;
   for (int target : points) {
@@ -53,6 +53,12 @@ void curve(Config c, const vector<int> &points, bool trace) {
                 cout << " " << stats.cuts.message << " " << stats.cuts.dialogue;
               cout << '\n';
             }
+    if (counts) {
+      cout << "experience " << train.soloTime;
+      for (int i = 0; i < c.n; i++)
+        cout << " " << train.observations[i] << " " << train.choices[i];
+      cout << '\n';
+    }
     cout << flush;
   }
   cout << "end curve " << cpu() << endl;
@@ -66,9 +72,17 @@ int main(int argc, char **argv) try {
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
   int arg = 9;
-  bool message = false, time = false, trace = false;
+  bool message = false, time = false, trace = false, counts = false;
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
+    if (flag == "--counts" && !counts) {
+      counts = true;
+      continue;
+    }
+    if (flag == "--independent-partners" && !c.independentPartners) {
+      c.independentPartners = true;
+      continue;
+    }
     if (flag == "--trace-final" && !trace) {
       trace = true;
       continue;
@@ -96,7 +110,7 @@ int main(int argc, char **argv) try {
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);
     }
-    curve(c, points, trace);
+    curve(c, points, trace, counts);
     return 0;
   }
   Simulation s(c);

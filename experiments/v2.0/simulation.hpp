@@ -12,9 +12,17 @@ vector<Trial> schedule(Config c, int round) {
     array<int, 16> tasks;
     iota(tasks.begin(), tasks.end(), 0);
     shuffle(tasks.begin(), tasks.end(), partners);
+    // Keep the original trial order, but sample partner directions from a
+    // separate seed range even after thousands of rounds.
+    array<int, 16> directions{};
+    fill_n(directions.begin(), 8, 1);
+    if (c.independentPartners && c.n == 3) {
+      Engine pairing((uint64_t(c.seed) << 32) + 20000 + block / 2);
+      shuffle(directions.begin(), directions.end(), pairing);
+    }
     for (int t = 0; t < 16; t++)
       for (int i = 0; i < c.n; i++) {
-        int shift = c.n == 2 ? 1 : 1 + ((t < 8) ^ (block % 2));
+        int shift = c.n == 2 ? 1 : 1 + (directions[t] ^ (block % 2));
         int j = k == c.dialogs ? i : (i + shift) % c.n;
         trials.push_back({i, j, tasks[t] / 4, tasks[t] % 4});
       }
