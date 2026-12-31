@@ -2,18 +2,18 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 
-# All runs in the comparison use the same settings. Only the seed changes.
+# Select a learning rate for a sweep over independent populations.
+LR=${LR:-1/60}
+CPU_SECONDS=${CPU_SECONDS-60}
 settings=(
-    --model grounded
-    --language-lr 1/15 --motor-lr 1/5
-    --suppress-utterance --suppress-interpretation
+    --model direct --lr "$LR"
     --passes 3100 --repeats 160
 )
 seeds=({0..29})
 
 case "${1:-}" in
     --compare) shift ;;
-    --report) exec python3 summarize.py --boundaries "${seeds[@]}" ;;
+    --report) exec python3 summarize.py --report "${seeds[@]}" ;;
     "") seeds=(0) ;;
     *) seeds=("$@"); shift "$#" ;;
 esac
@@ -32,12 +32,34 @@ mkdir -p raw
 run_seed() {
     local seed=$1 status=0
     local cmd=(./build/experiment "${settings[@]}" --seed "$seed")
-    printf 'start %s\n' "${cmd[*]}" >>raw/runs.log
-    "${cmd[@]}" || status=$?
+    printf 'start cpu=%s %s\n' "${CPU_SECONDS:-unlimited}" "${cmd[*]}" >>raw/runs.log
+    local child elapsed trace="raw/training-lr${LR//\//_}-seed${seed}.log"
+    DIALOGUE_TRACE=1 "${cmd[@]}" 2>"$trace" &
+    child=$!
+    if [[ -n ${CPU_SECONDS:-} ]]; then
+        # Some containers accept RLIMIT_CPU but never deliver SIGXCPU.
+        while elapsed=$(ps -p "$child" -o times=); do
+            if (( elapsed >= CPU_SECONDS )); then
+                printf 'budget cpu=%s %s\n' "$elapsed" "${cmd[*]}" >>raw/runs.log
+                kill -TERM "$child" 2>/dev/null || true
+                break
+            fi
+            sleep 1
+        done
+    fi
+    wait "$child" || status=$?
+    if (( status )); then
+        echo "seed $seed exit $status (see raw/runs.log and $trace)" >&2
+        tail -1 "$trace" >&2
+    fi
     printf 'exit=%s %s\n' "$status" "${cmd[*]}" >>raw/runs.log
     return "$status"
 }
 
+if [[ -n ${CPU_SECONDS:-} && ! $CPU_SECONDS =~ ^[1-9][0-9]*$ ]]; then
+    echo 'CPU_SECONDS must be positive' >&2
+    exit 1
+fi
 jobs=${JOBS:-1}
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be positive' >&2; exit 1; }
 active=0 failed=0

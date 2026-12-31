@@ -207,25 +207,39 @@ struct Dialogue {
     size_t turns=0, symbols=0, longest=0;
 };
 
-Dialogue converse(Agent& speaker,Agent& listener,int x,int g,
-                  Engine& voice,Engine& hand,const Settings& settings,bool train,
-                  vector<ObservedTurn>* observed=nullptr) {
+// Both models use the same protocol. Only the sender is given the goal.
+template<class Speak, class Respond>
+Dialogue exchange(int x, Speak speak, Respond respond) {
     Dialogue result{x,x};
-    vector<Turn> history;
     for (;;) {
-        auto msg=speaker.say(x,g,{voice()});
-        if (train) history.push_back({x,msg});
+        auto msg=speak(x);
         if (msg.empty()) break;
-        int before=x, target;
-        string writes;
-        x=listener.respond(x,msg,hand,train,target,observed ? &writes : nullptr);
-        if (observed) observed->push_back({before,target,x,msg,std::move(writes)});
+        x=respond(x,msg);
         if (!result.turns) result.first=x;
         ++result.turns;
         result.symbols+=msg.size();
         result.longest=max(result.longest,msg.size());
     }
     result.end=x;
+    return result;
+}
+
+Dialogue converse(Agent& speaker,Agent& listener,int x,int g,
+                  Engine& voice,Engine& hand,const Settings& settings,bool train,
+                  vector<ObservedTurn>* observed=nullptr) {
+    vector<Turn> history;
+    auto result=grounded::exchange(x,[&](int state){
+        auto msg=speaker.say(state,g,{voice()});
+        if (train) history.push_back({state,msg});
+        return msg;
+    },[&](int state,const string& msg){
+        int target;
+        string writes;
+        int after=listener.respond(state,msg,hand,train,target,observed ? &writes : nullptr);
+        if (observed) observed->push_back({state,target,after,msg,std::move(writes)});
+        return after;
+    });
+    x=result.end;
     if (!train) return result;
 
     // Only the final state determines the shared reward. Before this point
@@ -296,6 +310,16 @@ void replay_boundaries(Pair& pair,int seed,int repeats,ostream& out) {
     }
 }
 
+using Tasks = array<array<int,16>,2>;
+Tasks shuffled_tasks(Engine& order) {
+    Tasks task;
+    for (auto& row:task) {
+        iota(begin(row),end(row),0);
+        shuffle(begin(row),end(row),order);
+    }
+    return task;
+}
+
 void run(const string& name, int seed, int passes, int repeats, const Settings& settings, bool legacy) {
     ofstream out;
     out.exceptions(ios::failbit|ios::badbit);
@@ -326,11 +350,7 @@ void run(const string& name, int seed, int passes, int repeats, const Settings& 
     int wins=0;
     int next_probe=(passes+1)/2;
     for (int t=0;t<passes;++t) {
-        int task[2][16];
-        for (auto& row:task) {
-            iota(begin(row),end(row),0);
-            shuffle(begin(row),end(row),order);
-        }
+        auto task=shuffled_tasks(order);
         for (int i=0;i<32;++i) {
             auto& a=pair[i%2];
             auto& b=pair[1-i%2];
@@ -374,3 +394,192 @@ void run(const string& name, int seed, int passes, int repeats, const Settings& 
 }
 
 } // namespace grounded
+
+namespace direct {
+using namespace std;
+using Net = Network<6,8>;
+using grounded::bit;
+using grounded::change;
+constexpr int batch=32;
+
+struct Agent {
+    Net net;
+    // These are sums of policy scores within one balanced pass, not
+    // learned parameters. They are discarded at every SGD update.
+    Net::Params all{}, rewarded{};
+
+    static Vec<6> environment(int x) {
+        return {bit(x,2),bit(x,1),0,0,0,0};
+    }
+    static Vec<6> symbol(char c) {
+        return {0,0,0,0,double(c=='a'),double(c=='b')};
+    }
+    static int draw(Net::Run& r, Stream& rng, int count, int offset) {
+        auto p=r.probabilities(count,offset);
+        return r.choose(p,sample(p,rng,count),offset);
+    }
+
+    string say(int x,int goal,Stream rng,bool train) {
+        Net::Run r(net,train);
+        r.push({bit(x,2),bit(x,1),bit(goal,2),bit(goal,1),0,0});
+        string message;
+        for (;;) {
+            int a=draw(r,rng,3,0);
+            if (a==2) break;
+            message+=char('a'+a);
+            r.push(symbol(message.back()));
+        }
+        if (train) r.backward(1);
+        return message;
+    }
+
+    // Fresh recurrent state, same network, no goal or sender state.
+    int act(int x,const string& message,Stream rng,bool train,string* writes=nullptr) {
+        Net::Run r(net,train);
+        r.push(environment(x));
+        for (char c:message) r.push(symbol(c));
+        for (;;) {
+            int a=draw(r,rng,5,3);
+            if (a==4) break;
+            if (writes) *writes+=char('0'+a);
+            x=change(x,a);
+            r.push(environment(x));
+        }
+        if (train) r.backward(1);
+        return x;
+    }
+
+    void finish(bool success) {
+        for (size_t j=0;j<all.size();++j) {
+            all[j]+=net.grad[j];
+            if (success) rewarded[j]+=net.grad[j];
+        }
+        net.grad.fill(0);
+    }
+
+    void update(int wins,double lr) {
+        // Mean of (R_i - mean of the other 31 rewards) * grad log p_i.
+        for (size_t j=0;j<all.size();++j) {
+            double gradient=(rewarded[j]-double(wins)/batch*all[j])/(batch-1);
+            net.w[j]+=lr*gradient;
+            if (!isfinite(net.w[j])) throw runtime_error("nonfinite policy update");
+        }
+        all.fill(0);
+        rewarded.fill(0);
+    }
+};
+using Pair=array<Agent,2>;
+
+struct Trace {
+    ostream& out;
+    Engine& self;
+    int trial,initial,goal;
+    size_t turn=0;
+
+    void prefix(int x,const string& message) {
+        out<<trial<<','<<++turn<<','<<trial%2<<','<<initial<<','<<goal<<','<<x<<','<<message;
+    }
+};
+
+grounded::Dialogue converse(Agent& speaker, Agent& actor, int x, int goal,
+                             Engine& voice, Engine& hand, bool train, Trace* trace=nullptr) {
+    auto result=grounded::exchange(x,[&](int state){
+        return speaker.say(state,goal,{voice()},train);
+    },[&](int state,const string& message){
+        string writes;
+        int after=actor.act(state,message,{hand()},train,trace ? &writes : nullptr);
+        if (trace) {
+            // Probe only: neither this result nor its random draws affect the interaction.
+            string own_writes;
+            int own=speaker.act(state,message,{trace->self()},false,&own_writes);
+            trace->prefix(state,message);
+            trace->out<<','<<writes<<','<<after<<','<<own_writes<<','<<own<<'\n';
+        }
+        return after;
+    });
+    if (train) {
+        speaker.finish(result.end==goal);
+        actor.finish(result.end==goal);
+    }
+    if (trace) {
+        trace->prefix(result.end,"EOS");
+        trace->out<<",,"<<result.end<<",,\n";
+    }
+    return result;
+}
+
+void evaluate(Pair& pair,int seed,int repeats,int pass,ostream& progress,
+              ostream* summary=nullptr,ostream* log=nullptr) {
+    Engine voice(1000ULL+seed),hand(2000ULL+seed),self(3000ULL+seed);
+    size_t success=0,first=0,turns=0,symbols=0,most=0,longest=0,silent=0;
+    for (int i=0;i<batch*repeats;++i) {
+        int x=i/8%4,goal=i/2%4;
+        Trace trace{log ? *log : progress,self,i,x,goal};
+        auto d=converse(pair[i%2],pair[1-i%2],x,goal,voice,hand,false,log ? &trace : nullptr);
+        if (summary) *summary<<i%2<<','<<x<<','<<goal<<','<<d.first<<','
+                             <<d.end<<','<<d.turns<<','<<d.symbols<<','<<d.longest<<'\n';
+        success+=d.end==goal;
+        first+=d.first==goal;
+        turns+=d.turns;
+        symbols+=d.symbols;
+        most=max(most,d.turns);
+        longest=max(longest,d.longest);
+        silent+=!d.turns;
+    }
+    progress<<pass<<','<<batch*repeats<<','<<first<<','<<success<<','<<silent<<','
+            <<turns<<','<<symbols<<','<<most<<','<<longest<<endl;
+}
+
+void run(const string& name,int seed,int passes,int repeats,double lr) {
+    const string curve="raw/progress-"+name+".csv";
+    ofstream progress;
+    progress.exceptions(ios::failbit|ios::badbit);
+    progress.open(curve+".partial");
+    progress<<"pass,trials,first,success,silent,turns,symbols,max_turns,max_length\n";
+    Engine init(seed),order(4000ULL+seed),choices[2]={Engine(5000ULL+seed),Engine(6000ULL+seed)};
+    Pair pair;
+    for (auto& a:pair) a.net.init(init);
+    evaluate(pair,seed,repeats,0,progress);
+    auto snapshot=[&](int t) {
+        string suffix=name+"_at"+to_string(t)+".csv";
+        string summary="raw/dialogue-"+suffix,turns="raw/turns-"+suffix;
+        ofstream out,log;
+        for (auto* stream:{&out,&log}) stream->exceptions(ios::failbit|ios::badbit);
+        out.open(summary+".partial");
+        log.open(turns+".partial");
+        out<<"role,x,g,first,end,turns,symbols,longest\n";
+        log<<"trial,turn,role,initial,goal,before,message,writes,after,self_writes,self_after\n";
+        evaluate(pair,seed,repeats,t,progress,&out,&log);
+        log.close();
+        out.close();
+        for (auto& path:{turns,summary}) filesystem::rename(path+".partial",path);
+    };
+    int next_probe=(passes+1)/2;
+    int total=0;
+    for (int t=1;t<=passes;++t) {
+        auto task=grounded::shuffled_tasks(order);
+        int wins=0;
+        size_t turns=0,symbols=0,longest=0;
+        for (int i=0;i<batch;++i) {
+            int role=i%2,j=task[role][i/2];
+            auto d=converse(pair[role],pair[1-role],j/4,j%4,choices[role],choices[1-role],true);
+            turns+=d.turns;
+            symbols+=d.symbols;
+            longest=max(longest,d.longest);
+            wins+=d.end==j%4;
+        }
+        if (grounded::trace_dialogue)
+            clog<<"seed="<<seed<<" pass="<<t<<" wins="<<wins<<" turns="<<turns
+                <<" symbols="<<symbols<<" longest="<<longest<<endl;
+        total+=wins;
+        for (auto& a:pair) a.update(wins,lr);
+        if (t==passes || t==(passes+7)/8 || t==(passes+3)/4 || t==(passes+1)/2)
+            snapshot(t);
+        else if (t==next_probe) evaluate(pair,seed,repeats,t,progress);
+        if (t==next_probe) next_probe+=(passes-t+1)/2;
+    }
+    progress.close();
+    filesystem::rename(curve+".partial",curve);
+    cout<<name<<" training "<<total<<"/"<<batch*passes<<endl;
+}
+} // namespace direct

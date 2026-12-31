@@ -93,12 +93,16 @@ struct Network {
             if (training) tape.push_back({input, h});
         }
 
-        Vec<O> probabilities(int count = O) const {
+        // The selected head is packed at the start of p. No other logits
+        // enter its normalization or score.
+        Vec<O> probabilities(int count = O, int offset = 0) const {
+            if (offset < 0 || count <= 0 || count > O - offset)
+                throw std::invalid_argument("invalid output head");
             Vec<O> p{};
             const auto& w = net.w;
             for (int i = 0; i < count; ++i) {
-                p[i] = w[C+i];
-                for (int j = 0; j < H; ++j) p[i] += w[V+i*H+j]*h[j];
+                p[i] = w[C+offset+i];
+                for (int j = 0; j < H; ++j) p[i] += w[V+(offset+i)*H+j]*h[j];
             }
             double top = *std::max_element(p.begin(), p.begin()+count);
             double sum = 0;
@@ -108,10 +112,10 @@ struct Network {
             return p;
         }
 
-        int choose(const Vec<O>& p, int index) {
+        int choose(const Vec<O>& p, int index, int offset = 0) {
             logp += std::log(p[index]);
             if (training) {
-                for (int i = 0; i < O; ++i) tape.back().score[i] = (i == index) - p[i];
+                for (int i = 0; i < O-offset; ++i) tape.back().score[offset+i] = (i == index) - p[i];
             }
             return index;
         }

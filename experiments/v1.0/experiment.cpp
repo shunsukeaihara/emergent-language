@@ -370,7 +370,9 @@ void diagnose(const string& name, int seed, bool shared) {
 } // namespace transfer
 
 void usage(ostream& out) {
-    out << "One run: experiment --model grounded --seed N --passes N --repeats N\n"
+    out << "One run: experiment --model direct --lr RATE --seed N --passes N --repeats N\n"
+        << "Direct: one recurrent core per agent and separate speech/action outputs.\n"
+        << "Alternative: experiment --model grounded --seed N --passes N --repeats N\n"
         << "          --language-lr RATE --motor-lr RATE\n"
         << "          [--suppress-utterance] [--suppress-interpretation]\n"
         << "Each pass covers 16 tasks in both directions. Repeats are per task and direction.\n"
@@ -462,7 +464,14 @@ int main(int argc, char** argv) try {
         if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=string::npos)
             throw invalid_argument("invalid output stem");
     }
-    if (model=="grounded") {
+    if (model=="direct" && !legacy) {
+        int passes=args.count("--passes"), repeats=args.count("--repeats");
+        double lr=rate(args.take("--lr"));
+        args.done();
+        name="direct_lr"+decimal(lr)+"_passes"+to_string(passes)+"_repeats"+to_string(repeats);
+        filesystem::create_directories("raw");
+        direct::run(name+"_seed"+to_string(seed),seed,passes,repeats,lr);
+    } else if (model=="grounded") {
         int passes=args.count("--passes"), repeats=args.count("--repeats");
         grounded::Settings settings{rate(args.take("--language-lr")), rate(args.take("--motor-lr")),
                                     args.flag("--suppress-utterance"), args.flag("--suppress-interpretation")};

@@ -1,3 +1,73 @@
+void direct_tests() {
+    using Net=direct::Net;
+    direct::Pair pair;
+    Engine init(0);
+    for (auto& a:pair) a.net.init(init);
+    auto& a=pair[0];
+    // Check both actual policy gradients against fixed-trajectory likelihoods.
+    string message,writes;
+    for (uint64_t key=0;message.empty();++key) {
+        a.net.grad.fill(0);
+        message=a.say(3,1,{key},true);
+    }
+    for (int i=3;i<8;++i) check(a.net.grad[Net::C+i]==0,"action score during speech");
+    const auto speech=a.net.grad;
+    for (uint64_t key=0;writes.empty();++key) {
+        a.net.grad.fill(0);
+        a.act(3,message,{key},true,&writes);
+    }
+    for (int i=0;i<3;++i) check(a.net.grad[Net::C+i]==0,"speech score during action");
+    for (int i=0;i<Net::H;++i) for (int j:{2,3})
+        check(a.net.grad[Net::U+6*i+j]==0,"goal leaked into action");
+    auto likelihood=[&](){
+        Net::Run voice(a.net,false),hand(a.net,false);
+        voice.push({1,1,-1,1,0,0});
+        hand.push({1,1,0,0,0,0});
+        for (char c:message) {
+            voice.choose(voice.probabilities(3),c-'a');
+            voice.push(direct::Agent::symbol(c));
+            hand.push(direct::Agent::symbol(c));
+        }
+        voice.choose(voice.probabilities(3),2);
+        int x=3;
+        for (char c:writes) {
+            hand.choose(hand.probabilities(5,3),c-'0',3);
+            x=direct::change(x,c-'0');
+            hand.push(direct::Agent::environment(x));
+        }
+        hand.choose(hand.probabilities(5,3),4,3);
+        return voice.logp+hand.logp;
+    };
+    for (size_t i=0;i<speech.size();++i) {
+        double& w=a.net.w[i], saved=w;
+        w=saved+1e-5;
+        double hi=likelihood();
+        w=saved-1e-5;
+        double lo=likelihood();
+        w=saved;
+        check(abs((hi-lo)/2e-5-speech[i]-a.net.grad[i])<1e-8,"direct gradient mismatch");
+    }
+    a.net.grad.fill(0);
+    direct::Agent z;
+    z.net.grad[0]=1;
+    z.finish(true);
+    z.net.grad[1]=1;
+    z.finish(false);
+    z.update(1,1);
+    check(z.net.w[0]==1./32 && z.net.w[1]==-1./(32*31) &&
+          z.all==Net::Params{} && z.rewarded==Net::Params{},"terminal reward or reset");
+    auto original=pair;
+    ostringstream curve,control,with_self,without_self,trace;
+    direct::evaluate(pair,0,1,1,curve,&with_self,&trace);
+    direct::evaluate(pair,0,1,1,control,&without_self);
+    check(!trace.str().empty() && with_self.str()==without_self.str() &&
+          curve.str()==control.str(),"self replay changed dialogue");
+    for (int i:{0,1})
+        check(pair[i].net.w==original[i].net.w && pair[i].net.grad==Net::Params{} &&
+              pair[i].all==Net::Params{} && pair[i].rewarded==Net::Params{},"evaluation trained");
+    cout<<"shared RNN, both outputs, reward and isolated self replay OK\n";
+}
+
 void dialogue_tests() {
     // At zero logits every choice has probability 1/3, even the first STOP.
     grounded::Agent speaker, listener;
@@ -88,6 +158,7 @@ double objective(Agent& a, bool grad) {
 }
 
 void tests() {
+    direct_tests();
     dialogue_tests();
     int normal=0,control=0,ignore=0;
     const array<string,6> words={"a","b","aa","ab","ba","bb"};

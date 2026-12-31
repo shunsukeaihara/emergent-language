@@ -23,6 +23,6 @@
 
 ## 実験
 
-- [実験 1　RNN が発話を区切り、対話を終えるまで](experiments/v1.0/README.md)
+- [実験 1　発話と行動で RNN を共有する](experiments/v1.0/README.md)
 
 [実験一覧](docs/HISTORY.md) ・ [実験の進め方](AGENTS.md)
