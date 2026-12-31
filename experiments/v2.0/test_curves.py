@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from dialogue_analysis import decode, normalized
 from summarize_curves import LIMITS, METHODS, POINTS, parse
 
 
@@ -32,6 +33,19 @@ def test():
         limited = run(METHODS[0], flag, '1', '--curve', '1')
         cuts = limited[2].split()
         assert cuts[0] == 'cuts' and int(cuts[col]) > 0 and int(cuts[3-col]) == 0
+    traced = run(METHODS[0], *LIMITS, '--trace-final', '--curve', '1')
+    plain = run(METHODS[0], *LIMITS, '--curve', '1')
+    assert list(normalized(traced)) == list(normalized(plain))
+    assert sum(line.startswith('trace ') for line in traced) == 3*5120
+    # Target 10 is reached and lost inside an action sequence.
+    missed = decode(0, 2, ['a:10'] + ['a:']*61 + ['!b'])
+    assert missed['cut_no_goal'] and not missed['cut_never_touched']
+    assert missed['time'] == 64 and missed['dialogue_cuts'] == 1
+    # The last action is refused; applying it would change the diagnosis.
+    refused = decode(0, 2, ['b:'+'0'*63+'1'])
+    assert refused['cut_never_touched'] and refused['cut_single']
+    assert decode(0, 2, ['a:1', '.'])['last'] == 1
+    assert decode(0, 2, ['a'*16+'!b'])['message_cuts'] == 1
     # Expand one evaluation into a synthetic log to exercise the record checks.
     with TemporaryDirectory() as directory:
         path = Path(directory)/'test.txt'
