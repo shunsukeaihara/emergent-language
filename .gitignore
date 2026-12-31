@@ -1,7 +1,7 @@
-/experiment
-/experiment.exe
-/results/
-/*.csv
-*.o
+/experiments/*/build/
+/experiments/*/raw/
+/experiments/*/checkpoints/
+__pycache__/
 *.log
-.DS_Store
+*.o
+*.exe
