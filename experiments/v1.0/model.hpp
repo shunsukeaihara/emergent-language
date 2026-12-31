@@ -1,5 +1,6 @@
 #pragma once
 #include "rnn.hpp"
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -9,6 +10,7 @@
 namespace grounded {
 using namespace std;
 using Language = Network<6,7>;
+const bool trace_dialogue=std::getenv("DIALOGUE_TRACE")!=nullptr;
 constexpr double rate=1.0/5;
 constexpr int trials=32*3100;
 double bit(int x,int mask) { return (x&mask) ? 1 : -1; }
@@ -71,24 +73,43 @@ struct Agent {
         r.push({0,0,0,0,double(c=='a'),double(c=='b')});
     }
 
-    string say(int x,int target,Stream rng,bool greedy=false,const string& replay="",bool suppress=false) {
-        Language::Run r(net,!replay.empty());
+    // The old two-symbol channel is used only for reproducing archived runs.
+    bool legacy=false;
+
+    void start(Language::Run& r,int x,int target) const {
         r.push({bit(x,2),bit(x,1),bit(target,2),bit(target,1),0,0});
+    }
+
+    string say(int x,int target,Stream rng,bool greedy=false,
+               const string* replay=nullptr,bool suppress=false,double weight=1) {
+        Language::Run r(net,replay!=nullptr);
+        start(r,x,target);
         string m;
-        for (int i=0;i<2;++i) {
-            auto p=r.probabilities(2+i);
-            int a=replay.empty() ? (greedy ? int(max_element(p.begin(),p.end())-p.begin())
-                                          : sample(p,rng,2+i))
-                                 : (int(replay.size())==i ? 2 : replay[i]-'a');
+        while (!legacy || m.size()<2) {
+            int choices=legacy && m.empty() ? 2 : 3;
+            auto p=r.probabilities(choices);
+            if (trace_dialogue && !replay && !legacy && (m.size() & (m.size()-1))==0)
+                clog<<"state="<<x<<" goal="<<target<<" length="<<m.size()<<" stop="<<p[2]<<'\n';
+            int a;
+            if (replay) {
+                a=m.size()==replay->size() ? 2 : (*replay)[m.size()]-'a';
+            } else if (greedy) {
+                a=int(max_element(p.begin(),p.begin()+choices)-p.begin());
+            } else {
+                a=sample(p,rng,choices);
+            }
             r.choose(p,a);
             if (a==2) break;
             m+=char('a'+a);
             symbol(r,m.back());
         }
-        if (r.training) {
-            // d[-log(1-p)]/d log(p) = p/(1-p).
+        if (replay) {
+            // Include the final stop decision even for an empty utterance.
             if (suppress && r.logp>=0) throw runtime_error("saturated utterance");
-            r.backward(suppress ? 1/expm1(-r.logp) : -1);
+            // Average per emitted choice, including STOP. A long utterance
+            // should not implicitly multiply the language learning rate.
+            if (!legacy) weight/=m.size()+1;
+            r.backward(suppress ? weight/expm1(-r.logp) : -weight);
         }
         return m;
     }
@@ -126,9 +147,12 @@ struct Agent {
 
     void update(int x,int y,const string& msg,bool success,bool negative,int failed_goal) {
         if (!success && !negative && failed_goal<0) return;
-        if (failed_goal>=0) say(x,failed_goal,{0},false,msg,true);
-        if (success) say(x,y,{0},false,msg);
+        if (failed_goal>=0) say(x,failed_goal,{0},false,&msg,true);
+        if (success) say(x,y,{0},false,&msg);
         if (success || negative) hear(x,msg,y,success);
+        apply();
+    }
+    void apply() {
         for (size_t j=0;j<net.w.size();++j) {
             net.w[j]-=step*net.grad[j];
             net.grad[j]=0;
@@ -174,17 +198,89 @@ constexpr Condition conditions[] = {
     {'J', true,  true, 32},
 };
 
-void run(int seed, Condition condition) {
+struct Turn {
+    int state;
+    string message;
+};
+
+struct Dialogue {
+    int first, end;
+    size_t turns=0, symbols=0, longest=0;
+};
+
+Dialogue converse(Agent& speaker,Agent& listener,int x,int g,
+                  Engine& voice,Engine& hand,const Condition& condition,bool train) {
+    Dialogue result{x,x};
+    vector<Turn> history;
+    for (;;) {
+        auto msg=speaker.say(x,g,{voice()});
+        if (train) history.push_back({x,msg});
+        if (msg.empty()) break;
+        Stream rng{hand()};
+        int target=sample(listener.hear(x,msg),rng);
+        x=listener.motor.act(x,target,{hand()},train);
+        if (!result.turns) result.first=x;
+        ++result.turns;
+        result.symbols+=msg.size();
+        result.longest=max(result.longest,msg.size());
+    }
+    result.end=x;
+    if (!train) return result;
+
+    // Only the final state determines the shared reward. Before this point
+    // neither agent receives a success signal, even if the goal was visited.
+    bool success=x==g;
+    if (success || condition.feedback) {
+        for (const auto& t:history)
+            speaker.say(t.state,g,{0},false,&t.message,!success,1.0/history.size());
+    }
+    if (result.turns && (success || condition.negative)) {
+        const auto& last=history[result.turns-1];
+        speaker.hear(last.state,last.message,x,success);
+        listener.update(last.state,x,last.message,success,condition.negative,-1);
+    }
+    speaker.apply();
+    return result;
+}
+
+void evaluate_dialogue(Pair& pair,int seed,int phase,Condition condition,ostream& out) {
+    Engine rng(1000+seed+phase*100);
+    size_t successes=0, turns=0, symbols=0, longest=0, most=0, silent=0;
+    for (int i=0;i<32*160;++i) {
+        int x=i/8%4, g=i/2%4;
+        Agent& a=pair[i%2];
+        Language::Run r(a.net,false);
+        a.start(r,x,g);
+        double stop=r.probabilities(3)[2];
+        auto d=converse(a,pair[1-i%2],x,g,rng,rng,condition,false);
+        out<<phase<<','<<i%2<<','<<x<<','<<g<<','<<d.first<<','<<d.end<<','
+           <<d.turns<<','<<d.symbols<<','<<d.longest<<','<<stop<<'\n';
+        successes+=d.end==g;
+        turns+=d.turns;
+        silent+=d.turns==0;
+        symbols+=d.symbols;
+        longest=max(longest,d.longest);
+        most=max(most,d.turns);
+    }
+    cout<<(phase ? "after" : "before")<<" success="<<successes<<"/5120"
+        <<" silent="<<silent<<" turns="<<turns<<" symbols="<<symbols
+        <<" max_turns="<<most<<" max_length="<<longest<<endl;
+}
+
+void run(int seed, Condition condition, bool legacy) {
     auto [id, negative, feedback, divisor] = condition;
     string name=string(1,id)+to_string(seed);
     ofstream out;
     out.exceptions(ios::failbit|ios::badbit);
-    out.open("raw/"+name+".csv");
-    out<<"phase,role,x,g,msg,guess,end,self,echo,back\n";
+    const string path=(legacy ? "raw/" : "raw/dialogue-")+name+".csv";
+    out.open(path+".partial");
+    if (legacy) out<<"phase,role,x,g,msg,guess,end,self,echo,back\n";
+    else out<<"phase,role,x,g,first,end,turns,symbols,longest,stop_probability\n";
     Engine init(seed),order(4000+seed), choices[2]={Engine(5000+seed),Engine(6000+seed)};
     Pair pair;
-    for (auto& a:pair) { a.init(init); a.step=rate/divisor; }
-    evaluate(pair,seed,0,out);
+    for (auto& a:pair) { a.init(init); a.step=rate/divisor; a.legacy=legacy; }
+    if (legacy) evaluate(pair,seed,0,out);
+    else evaluate_dialogue(pair,seed,0,condition,out);
     int wins=0;
     for (int t=0;t<trials/32;++t) {
         int task[2][16];
@@ -196,6 +292,12 @@ void run(int seed, Condition condition) {
             auto& a=pair[i%2];
             auto& b=pair[1-i%2];
             int j=task[i%2][i/2],x=j/4,g=j%4;
+            if (!legacy) {
+                if (trace_dialogue) clog<<"trial="<<32*t+i<<'\n';
+                auto d=converse(a,b,x,g,choices[i%2],choices[1-i%2],condition,true);
+                wins+=d.end==g;
+                continue;
+            }
             auto m=a.say(x,g,{choices[i%2]()});
             Stream listener{choices[1-i%2]()};
             int u=sample(b.hear(x,m),listener);
@@ -205,9 +307,12 @@ void run(int seed, Condition condition) {
             b.update(x,y,m,y==g,negative,-1);
         }
     }
-    evaluate(pair,seed,1,out);
-    evaluate(pair,seed,2,out);
+    if (legacy) {
+        evaluate(pair,seed,1,out);
+        evaluate(pair,seed,2,out);
+    } else evaluate_dialogue(pair,seed,1,condition,out);
     out.close();
+    filesystem::rename(path+".partial",path);
     cout<<name<<" training "<<wins<<"/"<<trials<<endl;
 }
 

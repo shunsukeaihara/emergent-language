@@ -370,7 +370,9 @@ void diagnose() {
 } // namespace transfer
 
 void usage(ostream& out) {
-    out << "Usage: experiment CONDITION SEED | --test | --diagnose | --help\n"
+    out << "Usage: experiment [--legacy] CONDITION SEED | --test | --diagnose | --help\n"
+        << "Default: RNN chooses message length and when to finish dialogue.\n"
+        << "--legacy reproduces the previous fixed protocol, including D/S/C.\n"
         << "D1 D2  independent RNNs, one or two utterances\n"
         << "S1 S2  shared RNN, one or two utterances\n"
         << "C1 C2  shared RNN with association, one or two utterances\n"
@@ -392,6 +394,8 @@ int main(int argc, char** argv) try {
         usage(cout);
         return 0;
     }
+    bool legacy=argc>1 && string(argv[1])=="--legacy";
+    if (legacy) { ++argv; --argc; }
     if (argc!=3) {
         usage(cerr);
         return 1;
@@ -403,7 +407,7 @@ int main(int argc, char** argv) try {
     if (parsed.ec!=errc{} || parsed.ptr!=arg.data()+arg.size() ||
         seed<0 || seed>=(confirm ? 60 : 30))
         throw invalid_argument("invalid seed for "+name+": "+arg);
-    if (name.size()==2 && string("DSC").find(name[0])!=string::npos &&
+    if (legacy && name.size()==2 && string("DSC").find(name[0])!=string::npos &&
         (name[1]=='1' || name[1]=='2')) {
         filesystem::create_directories("raw");
         filesystem::create_directories("checkpoints");
@@ -413,7 +417,7 @@ int main(int argc, char** argv) try {
     for (auto condition:grounded::conditions) {
         if (name==string(1,condition.id)) {
             filesystem::create_directories("raw");
-            grounded::run(seed,condition);
+            grounded::run(seed,condition,legacy);
             return 0;
         }
     }

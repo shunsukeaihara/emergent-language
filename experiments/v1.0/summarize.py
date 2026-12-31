@@ -226,7 +226,7 @@ def grounded_rows(confirm):
     seeds = range(30, 60)
     if confirm:
         def launch(seed):
-            subprocess.run(["./build/experiment", chosen, str(seed)], check=True)
+            subprocess.run(["./build/experiment", "--legacy", chosen, str(seed)], check=True)
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(launch, seeds))
     held_out = [grounded_row(chosen, s) for s in seeds]
@@ -234,11 +234,41 @@ def grounded_rows(confirm):
     return [r for group in groups.values() for r in group] + held_out
 
 
+def summarize_dialogue(path):
+    with path.open() as f:
+        rows = list(csv.DictReader(f))
+    for phase, label in enumerate(("before", "after")):
+        data = [r for r in rows if int(r["phase"]) == phase]
+        counts = Counter((r["role"], r["x"], r["g"]) for r in data)
+        if len(counts) != 32 or set(counts.values()) != {160}:
+            raise ValueError(f"incomplete evaluation: {path} {label}")
+        print(path.stem, label, len(data), "trials")
+        for match in (True, False):
+            tasks = [r for r in data if (r["x"] == r["g"]) == match]
+            stop = sum(float(r["stop_probability"]) for r in tasks) / len(tasks)
+            silent = sum(int(r["turns"]) == 0 for r in tasks)
+            print("initial match", match, "silence", f"{silent}/{len(tasks)}",
+                  "mean stop probability", f"{stop:.4%}")
+        turns = [int(r["turns"]) for r in data]
+        print("first", sum(r["first"] == r["g"] for r in data),
+              "final", sum(r["end"] == r["g"] for r in data),
+              "multiple", sum(t > 1 for t in turns),
+              "max turns", max(turns), "max length", max(int(r["longest"]) for r in data))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--confirm", action="store_true",
                         help="run the selected condition on seeds 30–59 before summarizing")
+    parser.add_argument("--legacy", action="store_true", help="aggregate archived fixed protocols")
     args = parser.parse_args()
+    if not (args.legacy or args.confirm):
+        files = sorted(RAW.glob("dialogue-*.csv"))
+        if not files:
+            parser.error("no completed dialogue data; run make run first")
+        for path in files:
+            summarize_dialogue(path)
+        return
     rows = grounded_rows(args.confirm)
     rows = transfer_rows() + rows
     fields = dict.fromkeys(["condition", "seed", "normal", "self", "back"])

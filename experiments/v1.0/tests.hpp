@@ -1,3 +1,37 @@
+void dialogue_tests() {
+    // At zero logits every choice has probability 1/3, even the first STOP.
+    grounded::Agent speaker, listener;
+    const string silence, long_msg="abbaaba";
+    auto stop=grounded::Language::C+2;
+    speaker.say(0,0,{0},false,&silence);
+    check(abs(speaker.net.grad[stop]+2./3)<1e-12,"silent success gradient");
+    speaker.net.grad.fill(0);
+    speaker.say(0,1,{0},false,&silence,true);
+    check(abs(speaker.net.grad[stop]-1./3)<1e-12,"silent failure gradient");
+    speaker.net.grad.fill(0);
+    check(speaker.say(0,1,{0},false,&long_msg)==long_msg,"long replay truncated");
+    check(abs(speaker.net.grad[stop]-(1./3-1./(long_msg.size()+1)))<1e-12,
+          "missing final STOP or incorrect length normalization");
+
+    speaker.net.grad.fill(0);
+    Engine voice(0), hand(1);
+    bool silent=false, repeated=false, long_seen=false;
+    for (int i=0;i<32;++i) {
+        auto before=hand;
+        // Initial equality must not cause automatic termination.
+        auto d=grounded::converse(speaker,listener,0,0,voice,hand,
+                                  grounded::conditions[0],false);
+        if (!d.turns) {
+            check(d.end==0 && !d.symbols && hand==before,"listener acted on silence");
+            silent=true;
+        }
+        repeated |= d.turns>2;
+        long_seen |= d.longest>2;
+    }
+    check(silent && repeated && long_seen,"missing variable dialogue behavior");
+    cout<<"dialogue and STOP gradients OK\n";
+}
+
 // Finite differences for a fixed two-round trajectory. Check the joint
 // derivative, including a first-round association and tied parameters.
 double objective(Agent& a, bool grad) {
@@ -25,6 +59,7 @@ double objective(Agent& a, bool grad) {
 }
 
 void tests() {
+    dialogue_tests();
     int normal=0,control=0,ignore=0;
     const array<string,6> words={"a","b","aa","ab","ba","bb"};
     // A fixed dictionary and a listener that ignores all messages.
