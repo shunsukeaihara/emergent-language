@@ -2,12 +2,14 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 
-# Select a learning rate for a sweep over independent populations.
+# The seed sweep changes neither the model nor the learning rule.
 LR=${LR:-1/60}
+GAMMA=${GAMMA:-0.99}
+PASSES=${PASSES:-24800}
 CPU_SECONDS=${CPU_SECONDS-60}
 settings=(
-    --model direct --lr "$LR"
-    --passes 3100 --repeats 160
+    --model direct --lr "$LR" --gamma "$GAMMA"
+    --passes "$PASSES" --repeats 160
 )
 seeds=({0..29})
 
@@ -33,7 +35,7 @@ run_seed() {
     local seed=$1 status=0
     local cmd=(./build/experiment "${settings[@]}" --seed "$seed")
     printf 'start cpu=%s %s\n' "${CPU_SECONDS:-unlimited}" "${cmd[*]}" >>raw/runs.log
-    local child elapsed trace="raw/training-lr${LR//\//_}-seed${seed}.log"
+    local child elapsed trace="raw/training-lr${LR//\//_}-gamma${GAMMA//\//_}-passes${PASSES//\//_}-seed${seed}.log"
     DIALOGUE_TRACE=1 "${cmd[@]}" 2>"$trace" &
     child=$!
     if [[ -n ${CPU_SECONDS:-} ]]; then

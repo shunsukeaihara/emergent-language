@@ -48,18 +48,40 @@ void direct_tests() {
         check(abs((hi-lo)/2e-5-speech[i]-a.net.grad[i])<1e-8,"direct gradient mismatch");
     }
     a.net.grad.fill(0);
+    // One "bb" or two "b" messages and two writes cost four steps either way.
+    auto joined=direct::outcome({0,0,1,2,2},2,0,0.5);
+    auto split=direct::outcome({1,0,2,2,1},2,0,0.5);
+    auto silent=direct::outcome({0,0},0,0,0.5);
+    check(joined.steps==4 && joined.reward==0.0625 && split.reward==joined.reward &&
+          silent.steps==0 && silent.reward==1 && direct::outcome(joined,2,1,0.5).reward==0,
+          "dialogue clock or success discount");
     direct::Agent z;
     z.net.grad[0]=1;
-    z.finish(true);
+    z.finish(0.5);
     z.net.grad[1]=1;
-    z.finish(false);
-    z.update(1,1);
-    check(z.net.w[0]==1./32 && z.net.w[1]==-1./(32*31) &&
+    z.finish(0);
+    z.update(0.5,1);
+    check(z.net.w[0]==0.5/32 && z.net.w[1]==-0.5/(32*31) &&
           z.all==Net::Params{} && z.rewarded==Net::Params{},"terminal reward or reset");
+    Engine voice(10),hand(11);
+    bool checked=false;
+    for (int i=0;i<64;++i) {
+        auto trial_pair=pair;
+        auto d=direct::converse(trial_pair[0],trial_pair[1],0,1,voice,hand,true,0.99);
+        if (d.end!=1) continue;
+        for (auto& agent:trial_pair) {
+            check(agent.all!=Net::Params{} && d.reward<1 && d.reward>0,"missing policy score");
+            for (size_t j=0;j<agent.all.size();++j)
+                check(agent.rewarded[j]==agent.all[j]*d.reward,"unequal terminal feedback");
+        }
+        checked=true;
+        break;
+    }
+    check(checked,"no successful nonempty test dialogue");
     auto original=pair;
     ostringstream curve,control,with_self,without_self,trace;
-    direct::evaluate(pair,0,1,1,curve,&with_self,&trace);
-    direct::evaluate(pair,0,1,1,control,&without_self);
+    direct::evaluate(pair,0,1,1,0.99,curve,&with_self,&trace);
+    direct::evaluate(pair,0,1,1,0.99,control,&without_self);
     check(!trace.str().empty() && with_self.str()==without_self.str() &&
           curve.str()==control.str(),"self replay changed dialogue");
     for (int i:{0,1})

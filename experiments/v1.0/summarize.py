@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import math
 import re
 import sys
 from collections import Counter, defaultdict
@@ -76,15 +77,22 @@ def expected_matches(groups, left, right):
     return matches
 
 
+def discount(name):
+    field = re.search(r"_gamma([^_]+)_", name)
+    return float(field[1]) if field else 1.0
+
+
 def inspect(name, checkpoint, detail):
     suffix = f"{name}_at{checkpoint['pass']}.csv"
+    gamma = discount(name)
     groups = defaultdict(lambda: defaultdict(Counter))
     outcomes, actions = defaultdict(Counter), defaultdict(Counter)
     routes = defaultdict(Counter)
     stats = dict.fromkeys((
         "first success silent turns symbols max_turns max_length wrong_silence writes "
         "no_write unchanged unchanged_unmet repeated at_goal left_goal lost "
-        "probes partner_hits self_hits agreement action_agreement"
+        "probes partner_hits self_hits agreement action_agreement "
+        "steps reward_sum mismatch mismatch_success mismatch_success_steps"
     ).split(), 0)
     detail_path = RAW / f"observations-{suffix}"
     stream = detail_path.open("w", encoding="utf-8-sig") if detail else nullcontext()
@@ -92,7 +100,7 @@ def inspect(name, checkpoint, detail):
         if detail:
             writer = csv.writer(output)
             writer.writerow(["試行ID", "指示者→行動者", "初期", "目標", "初回後", "最終", "発話数",
-                             "対話と操作", "自分で聞いた各発話の結果"])
+                             "対話と操作", "自分で聞いた各発話の結果", "時間", "報酬"])
         trials = read_turns(RAW / f"turns-{suffix}", checkpoint["trials"])
         for i, (row, sequence) in enumerate(zip(csv.DictReader(f), trials, strict=True)):
             first, end = sequence[0], sequence[-1]["after"]
@@ -103,6 +111,18 @@ def inspect(name, checkpoint, detail):
                         str(sum(lengths)), str(max(lengths, default=0))]
             if [row[k] for k in ("role", "x", "g", "first", "end", "turns", "symbols", "longest")] != expected:
                 raise ValueError(f"{suffix}: evaluation mismatch at {i}")
+            # Independent of the simulator's clock. The self replay is off the clock.
+            steps = sum(lengths) + sum(len(r["writes"]) for r in turns)
+            reward = gamma ** steps if end == goal else 0.0
+            if "_gamma" in name and (int(row["steps"]) != steps or
+                                     not math.isclose(float(row["reward"]), reward, rel_tol=1e-13)):
+                raise ValueError(f"{suffix}: clock or reward mismatch at {i}")
+            stats["steps"] += steps
+            stats["reward_sum"] += reward
+            stats["mismatch"] += initial != goal
+            if initial != goal and end == goal:
+                stats["mismatch_success"] += 1
+                stats["mismatch_success_steps"] += steps
             stats["first"] += first["after"] == goal
             stats["success"] += end == goal
             stats["silent"] += not turns
@@ -139,8 +159,10 @@ def inspect(name, checkpoint, detail):
                 who = ("甲→乙", "乙→甲")[int(role)]
                 writer.writerow([i, who, *map(bits, (initial, goal, first["after"], end)), len(turns),
                                  " ／ ".join(map(describe_turn, sequence)),
-                                 " ／ ".join(bits(r["self_after"]) for r in turns)])
+                                 " ／ ".join(bits(r["self_after"]) for r in turns), steps, reward])
                 routes[initial, goal, who][tuple((r["message"], r["after"]) for r in turns)] += 1
+    if stats["probes"] + stats["wrong_silence"] != stats["mismatch"]:
+        raise ValueError(f"{suffix}: incomplete first response counts")
     if any(stats[k] != v for k, v in checkpoint.items() if k in stats):
         raise ValueError(f"{suffix}: progress mismatch")
     stats["partner_expected"] = expected_matches(groups, "goal", "after")
@@ -224,12 +246,19 @@ def report(settings, seeds, passes, repeats):
             print(field, "mean, median, min, max", *(f"{f(values):.2%}" for f in (mean, median, min, max)))
         if not t:
             continue
+        for key in ("partner_hits", "self_hits", "wrong_silence"):
+            values = [r[key] / r["mismatch"] for r in data]
+            print(key, "initially unequal, including silence", f"{mean(values):.3%}")
+        both = sum(min(r["partner_hits"], r["self_hits"]) * 10 >= 9 * r["mismatch"] for r in data)
+        print("both at least 90%", both, "of", len(data))
+        for key in ("steps", "turns", "reward_sum"):
+            print("mean", key, f"{mean(r[key] / r['trials'] for r in data):.4f}")
         for observed, expected in (("partner_hits", "partner_expected"), ("self_hits", "self_expected"),
                                    ("agreement", "agreement_expected"), ("action_agreement", "action_expected")):
             probes = [r for r in data if r["probes"]]
             if probes:
                 values = [mean(r[key] / r["probes"] for r in probes) for key in (observed, expected)]
-                print(observed, "observed, shuffled, difference", *(f"{v:.3%}" for v in (*values, values[0]-values[1])))
+                print(observed, "nonempty only: observed, shuffled, difference", *(f"{v:.3%}" for v in (*values, values[0]-values[1])))
         print("max turns", max(r["max_turns"] for r in data), "max length", max(r["max_length"] for r in data))
 
 
@@ -239,17 +268,21 @@ def main():
     mode.add_argument("--seed", type=int, default=0, help="inspect one population")
     mode.add_argument("--report", type=int, nargs="+", metavar="SEED", help="compare populations")
     parser.add_argument("--step", type=int, help="inspect this snapshot instead of the last available")
+    parser.add_argument("--gamma", type=float, help="only runs with this explicit discount")
     args = parser.parse_args()
     seeds = args.report or [args.seed]
     if len(set(seeds)) != len(seeds) or min(seeds) < 0 or (args.report and args.step is not None):
         parser.error("use distinct nonnegative seeds, --step only with --seed")
     groups = {}
     for path in RAW.glob("progress-direct*_seed*.csv*"):
-        m = re.fullmatch(r"progress-(direct_lr[^_]+_passes(\d+)_repeats(\d+))_seed(\d+)\.csv(?:\.partial)?", path.name)
+        m = re.fullmatch(r"progress-(direct_lr[^_]+(?:_gamma[^_]+)?_passes(\d+)_repeats(\d+))_seed(\d+)\.csv(?:\.partial)?", path.name)
         if m and int(m[4]) in seeds:
+            if args.gamma is not None and ("_gamma" not in m[1] or discount(m[1]) != args.gamma):
+                continue
             groups[m[1]] = int(m[2]), int(m[3])
     if not groups:
         parser.error("no results for these seeds")
+    shown = False
     for settings, (passes, repeats) in sorted(groups.items()):
         if args.report:
             report(settings, seeds, passes, repeats)
@@ -258,9 +291,12 @@ def main():
             available = snapshots(passes) & curve.keys()
             step = args.step if args.step is not None else max(available, default=None)
             if step not in available:
-                parser.error(f"{settings}: no such snapshot, available {sorted(available)}")
+                continue
+            shown = True
             print(settings, "step", step, "of", passes)
             print(inspect(f"{settings}_seed{args.seed}", curve[step], True))
+    if not args.report and not shown:
+        parser.error("no completed snapshot at the requested step")
 
 
 if __name__ == "__main__":
