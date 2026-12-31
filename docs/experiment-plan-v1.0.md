@@ -120,3 +120,7 @@
 ## 7. 指示者の失敗からの学習
 
 [実験 2](../experiments/self-grounding/README.md) で発話の重複が残ったため、[実験 3](../experiments/sender-feedback/README.md) で指示者の失敗時の発話更新を追加する。ほかの条件を保ち、同じ全課題を両方向で検査する。
+
+## 8. 更新量と集団間の安定性
+
+[実験 3](../experiments/sender-feedback/README.md) の高い中央値と低い最低値を受け、[実験 4](../experiments/update-scale/README.md) では言語の更新量だけを変える。全試行の合算と最低集団も確認する。比較後の選択が種に依存しないかを、別の種で確かめる。
