@@ -1,0 +1,8 @@
+condition,seeds,pairs,tasks,high_tasks,high_comparable,high_different,goal_specific,reversed_pairs,high_pairs,strong_comparable,strong_different,self_word_n,self_word_first,self_word_last,other_word_n,other_word_first,other_word_last,direct_high,direct_comparable,direct_different,direct_and_self_different
+2D,4,24,288,125,124,68,24,0,7,84,57,19744,5418,19451,19744,6490,19620,,,,
+2D,1,6,72,39,38,19,8,0,2,24,17,5389,1675,5305,5389,1960,5349,,,,
+2S,1,6,72,27,24,16,13,0,1,11,8,4472,2287,4442,4472,2269,4462,72,45,31,16
+2B,1,6,72,37,34,22,2,0,1,10,7,6135,1800,6091,6135,2037,6111,,,,
+3D,1,18,216,107,97,52,0,0,5,52,33,14087,4756,13956,7033,2224,6981,,,,
+3S,1,18,216,99,93,49,15,0,4,45,26,13748,5793,13537,6875,2589,6736,154,124,70,39
+3B,1,18,216,109,109,72,11,2,5,58,39,19284,4752,18999,9636,2861,9591,,,,

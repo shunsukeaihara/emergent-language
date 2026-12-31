@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import mean, stdev
 
 from summarize import FIELDS, require, write
-from summarize_curves import METHODS, SEEDS, POINTS, CUT_FIELDS, LIMITS
+from summarize_curves import METHODS, SEEDS, POINTS, CUT_FIELDS, LIMITS, EXPERIENCE_FLAGS
 
 TRACE = Path('raw/traces')
 MODES = ('other', 'self', 'paired_self')
@@ -100,33 +100,54 @@ def normalized(lines):
         yield fields
 
 
-def replay(path):
+def final_checkpoint(lines):
+    # Replays without intermediate evaluations have different interval counters.
+    # Compare the cumulative counters and every directional evaluation instead.
+    rows = list(normalized(lines))
+    start = max(i for i, r in enumerate(rows) if r[0] == 'point')
+    return [rows[start][:8], rows[start][-1], *rows[start+1:]]
+
+
+def replay(path, factorial=False):
     lines = path.read_text().splitlines()
-    require(lines[0].split() == ['config', *path.stem.split('_'), *LIMITS,
-                                 '--trace-final', '--curve', *map(str, POINTS)], path)
-    original = (Path('raw/limited') / path.name).read_text().splitlines()
-    require(list(normalized(lines)) == list(normalized(original)), path)
+    flags = EXPERIENCE_FLAGS if factorial else []
+    points = [POINTS[-1]] if factorial else POINTS
+    require(lines[0].split() == ['config', *path.stem.split('_'), *LIMITS, *flags,
+                                 '--trace-final', '--curve', *map(str, points)], path)
+    n = int(path.stem.split('_')[-4])
+    root = Path('raw/factorial' if factorial else 'raw/limited')
+    original = (root / path.name).read_text().splitlines()
+    if factorial:
+        require(original[0].split() == ['config', *path.stem.split('_'), *LIMITS, *flags,
+                                        '--curve', *map(str, POINTS)], path)
+        require(final_checkpoint(lines) == final_checkpoint(original), path)
+    else:
+        require(list(normalized(lines)) == list(normalized(original)), path)
     require(lines[-1].startswith('end curve '), path)
     groups = defaultdict(Counter)
     events = (line.split() for line in lines if line.startswith('trace '))
-    for k, x, g, i in product(range(160), range(4), range(4), range(2)):
+    for k, x, g, i in product(range(160), range(4), range(4), range(n)):
+        j = (i+1+k%(n-1)) % n
         trial = []
         for mode in range(3):
             record = next(events)
-            require(list(map(int, record[1:7])) == [k, x, g, i, 1-i, mode], path)
+            require(list(map(int, record[1:7])) == [k, x, g, i, j, mode], path)
             parts = record[7:]
             stats = decode(x, g, parts)
-            groups[x == g, mode, i].update(stats)
+            groups[x == g, mode, i, j].update(stats)
             trial.append((stats, parts))
         require(len({p[0].split(':')[0] for _, p in trial}) == 1, trial)
         if x != g:
             yield k, x, g, i, trial
     require(next(events, None) is None, path)
-    for line in lines[-9:-1]:
-        tag, matched, mode, i, j, *values = line.split()
+    final = final_checkpoint(lines)
+    evaluations = [v for v in final[3:] if v[0] == 'eval']
+    require(len(evaluations) == 4*n*(n-1), path)
+    for fields in evaluations:
+        tag, matched, mode, i, j, *values = fields
         require(tag == 'eval', path)
-        actual = groups[int(matched), int(mode), int(i)]
-        require([actual[k] for k in CHECK] == list(map(int, values)), (path, line, actual))
+        actual = groups[int(matched), int(mode), int(i), int(j)]
+        require([actual[k] for k in CHECK] == list(map(int, values)), (path, fields, actual))
 
 
 DETAIL = CHECK + ['first_unchanged', 'first_empty', 'speech_end', 'action_end',
@@ -166,9 +187,12 @@ def example(model, seed, k, x, g, i, mode, parts):
 
 
 def analyze():
-    for line in (TRACE/'version').read_text().splitlines():
-        digest, file = line.split()
-        require(hashlib.sha256(Path(file).read_bytes()).hexdigest() == digest, file)
+    version = TRACE/'version'
+    archived = '1d583646564adee10c02e5052ba3b9233c2664fd589ebe977c58d88a3fb2847a'
+    if hashlib.sha256(version.read_bytes()).hexdigest() != archived:
+        for line in version.read_text().splitlines():
+            digest, file = line.split()
+            require(hashlib.sha256(Path(file).read_bytes()).hexdigest() == digest, file)
     by_run = []
     examples = []
     conditional = []

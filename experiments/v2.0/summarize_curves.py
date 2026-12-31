@@ -19,10 +19,16 @@ LIMITS = ['--max-message', '16', '--max-time', '64']
 CUT_FIELDS = ['message_cuts', 'dialogue_cuts']
 
 
-def parse(path, model, seed, interrupted=False, limited=False):
+EXPERIENCE_FLAGS = ['--counts', '--independent-partners']
+
+
+def parse(path, model, seed, interrupted=False, limited=False, condition=None):
     lines = iter(path.read_text().splitlines())
-    config = ['config', *model.split('_'), '1', '2', '1', '0', str(seed),
-              *(LIMITS if limited else []), '--curve', *map(str, POINTS)]
+    population, dialogs, solo = condition or (2, 1, 0)
+    per_round = 16*population*(dialogs+solo)
+    config = ['config', *model.split('_'), '1', str(population), str(dialogs), str(solo),
+              str(seed), *(LIMITS if limited else []), *(EXPERIENCE_FLAGS if condition else []),
+              '--curve', *map(str, POINTS)]
     fields = FIELDS + CUT_FIELDS if limited else FIELDS
     last_cuts = (0, 0)
     require(next(lines).split() == config, path)
@@ -35,27 +41,27 @@ def parse(path, model, seed, interrupted=False, limited=False):
         (label, t, trials, time, wins, ret, grad, update, reward, messages,
          symbols, writes, g, u, d, cpu) = line.split()
         steps = point - previous
-        require(label == 'point' and int(t) == point and int(trials) == 32*point, path)
+        require(label == 'point' and int(t) == point and int(trials) == per_round*point, path)
         require(int(time) == total + int(symbols) + int(writes), path)
         require(math.isclose(float(g), 3600*float(u), rel_tol=1e-9), path)
         previous, total = point, int(time)
         row = dict(model=model, seed=seed, rounds=point, trials=int(trials),
                    train_time=total, train_wins=int(wins), train_return=float(ret),
                    grad_sq=float(grad), update_sq=float(update), cpu_ns=int(cpu),
-                   reward=float(reward)/(32*steps), messages=int(messages),
+                   reward=float(reward)/(per_round*steps), messages=int(messages),
                    symbols=int(symbols), writes=int(writes),
                    length=int(symbols)/int(messages) if int(messages) else None,
-                   writes_per_trial=int(writes)/(32*steps),
-                   grad_rms=math.sqrt(float(g)/(2*steps)),
-                   update_rms=math.sqrt(float(u)/(2*steps)),
-                   displacement=math.sqrt(float(d)/2))
+                   writes_per_trial=int(writes)/(per_round*steps),
+                   grad_rms=math.sqrt(float(g)/(population*steps)),
+                   update_rms=math.sqrt(float(u)/(population*steps)),
+                   displacement=math.sqrt(float(d)/population))
         if limited:
             tag, *counts = next(lines).split()
             cuts = tuple(map(int, counts))
             require(tag == 'cuts' and len(cuts) == 2 and
                     all(a >= b for a, b in zip(cuts, last_cuts)) and
                     sum(cuts) + int(wins) <= int(trials) and
-                    total <= 64*int(trials), path)
+                    (solo or total <= 64*int(trials)), path)
             row.update(zip(CUT_FIELDS, cuts))
             # Dialogue cuts may occur mid-utterance or during the response.
             # The log does not distinguish them. Bound the mean instead of
@@ -68,11 +74,13 @@ def parse(path, model, seed, interrupted=False, limited=False):
             last_cuts = cuts
         for matched, branch in product(range(2), BRANCHES):
             prefix = ('matched_' if matched else '') + branch + '_'
-            for i in range(2):
+            for i, j in product(range(population), repeat=2):
+                if i == j:
+                    continue
                 label, same, own, speaker, partner, *values = next(lines).split()
                 require(label == 'eval' and list(map(int, [same, own, speaker, partner]))
-                        == [matched, BRANCHES.index(branch), i, 1-i], path)
-                require(int(values[0]) == (640 if matched else 1920), path)
+                        == [matched, BRANCHES.index(branch), i, j], path)
+                require(int(values[0]) == (640 if matched else 1920)//(population-1), path)
                 counts = dict(zip(fields, map(int, values), strict=True))
                 require(min(counts.values()) >= 0, path)
                 if limited:
@@ -86,7 +94,19 @@ def parse(path, model, seed, interrupted=False, limited=False):
                                 ('first_rate', 'first'), ('mean_time', 'time')]:
                 row[prefix+name] = row[prefix+field]/row[prefix+'n']
         require(row['other_silent'] == row['self_silent'], path)
-        row['efficient'] = int(all(row[b+'_fast'] >= 3456 and
+        if condition:
+            tag, direct, *agents = next(lines).split()
+            require(tag == 'experience' and len(agents) == 2*population, path)
+            row['direct_time'] = int(direct)
+            require(0 <= row['direct_time'] <= total and
+                    (solo or row['direct_time'] == 0) and
+                    total-row['direct_time'] <= 64*point*16*population*dialogs, path)
+            for i in range(population):
+                observations, choices = map(int, agents[2*i:2*i+2])
+                require(observations == 16*point*(2*dialogs+solo) and choices >= 0, path)
+                row[f'obs_{i}'] = observations
+                row[f'choices_{i}'] = choices
+        row['efficient'] = int(all(10*row[b+'_fast'] >= 9*row[b+'_n'] and
                                    row[b+'_time'] <= 4*row[b+'_last'] for b in BRANCHES))
         yield row
     require(not interrupted and next(lines).split()[:2] == ['end', 'curve'] and not list(lines), path)
