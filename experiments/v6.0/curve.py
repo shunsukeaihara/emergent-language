@@ -40,8 +40,8 @@ if __name__ == "__main__":
         writer.writerow(
             "id step bank success min 01 02 10 12 20 21 matched train_success pairs pg local motor speech solo self_motor symbols eos sat_s peak_s confidence_s actions stop sat_a peak_a confidence_a W0 W1 W2 cpu".split()
         )
-    for id in range(1, 9):
-        rows = list(curve(id, len(sys.argv) > 1))
+    for id in range(1, int(sys.argv[2]) + 1 if len(sys.argv) > 2 else 9):
+        rows = list(curve(id, len(sys.argv) > 1 and sys.argv[1] == "verify"))
         if len(sys.argv) > 1:
             writer.writerows(rows)
         else:
