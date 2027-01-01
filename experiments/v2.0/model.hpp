@@ -1,5 +1,6 @@
 #pragma once
 #include "math.hpp"
+constexpr int MaxAgents = 9;
 struct Config {
   string gen, reader, transform;
   int shared, n, dialogs, solo, seed;
@@ -7,6 +8,7 @@ struct Config {
   bool independentPartners = false;
   bool reinstruct = true, trialStreams = false;
   int requireStartRounds = 0;
+  bool balancedPartners = false;
   bool limited() const { return maxMessage || maxTime; }
   long remaining(long time) const {
     return maxTime ? maxTime - time : numeric_limits<long>::max();
@@ -14,7 +16,12 @@ struct Config {
   void validate() const {
     check(maxMessage >= 0 && maxTime >= 0);
     bool independent = reader == "independent";
-    check((shared == 0 || shared == 1) && (n == 2 || n == 3) &&
+    if (balancedPartners)
+      check(n >= 2 && n <= MaxAgents && 16 % (n - 1) == 0 &&
+            dialogs == 1 && !solo && trialStreams && !independentPartners);
+    else
+      check(n == 2 || n == 3);
+    check((shared == 0 || shared == 1) &&
           (dialogs == 1 || dialogs == 2) &&
           (solo == 0 || (solo == 1 && dialogs == 1)) && seed >= 0);
     if (gen == "flow")

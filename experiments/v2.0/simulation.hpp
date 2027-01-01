@@ -7,6 +7,25 @@ struct Trial {
 };
 vector<Trial> schedule(Config c, int round) {
   vector<Trial> trials;
+  if (c.balancedPartners) {
+    // Every task uses a permutation without fixed points. Rotate the
+    // permutation over a full cycle, then randomize task allocations again.
+    int period = c.n - 1;
+    uint64_t seed = uint64_t(c.seed) << 32;
+    Engine order(seed + round), pairing(seed + 20000 + round / period);
+    array<int,16> tasks, shifts;
+    iota(tasks.begin(), tasks.end(), 0);
+    for (int t = 0; t < 16; ++t)
+      shifts[t] = t % period;
+    shuffle(tasks.begin(), tasks.end(), order);
+    shuffle(shifts.begin(), shifts.end(), pairing);
+    for (int t : tasks) {
+      int step = 1 + (shifts[t] + round) % period;
+      for (int i = 0; i < c.n; ++i)
+        trials.push_back({i, (i + step) % c.n, t / 4, t % 4});
+    }
+    return trials;
+  }
   for (int k = 0; k < c.dialogs + c.solo; k++) {
     int block = round * c.dialogs + k;
     Engine partners((uint64_t(c.seed) << 32) +
@@ -131,13 +150,17 @@ struct Simulation {
   Config c;
   vector<Model> agents;
   Random dialogue, solo, common, other, self;
-  long total = 0, soloTime = 0, observations[3]{}, choices[3]{}, wins = 0,
+  long total = 0, soloTime = 0, observations[MaxAgents]{}, choices[MaxAgents]{}, wins = 0,
        trials = 0;
   double returns = 0, gradSq = 0, updateSq = 0;
   Timing gen, read, action, update;
   Cuts cuts;
-  Stats stats[2][2][3][3]{};
-  vector<Record> records[3][4];
+  Stats stats[2][2][MaxAgents][MaxAgents]{};
+  vector<Record> records[MaxAgents][4];
+  struct Contacts {
+    long tasks[16]{}, received = 0;
+  };
+  Contacts contacts[MaxAgents][MaxAgents]{};
   Simulation(Config c)
       : c(c), dialogue(key(1)), solo(key(2)), common(key(3)), other(key(4)),
         self(key(5)) {
@@ -150,6 +173,11 @@ struct Simulation {
   // never by the number of symbols, actions or turns in earlier dialogues.
   Random fresh(int purpose, long index) const {
     return Random(key(purpose) + 4 * index);
+  }
+  // Fixed stride keeps a speaker's draws paired when other agents are added.
+  long trialIndex(int round, int x, int g, int i, long fallback) const {
+    return c.balancedPartners ? ((long(round) * 16 + 4*x + g) * MaxAgents + i)
+                              : fallback;
   }
   void startEvaluation(long index) {
     if (c.trialStreams) {
@@ -200,12 +228,15 @@ struct Simulation {
     return x;
   }
   void train(int round, TaskCounts *counts = nullptr) {
-    vector<Experience> batch[3];
+    vector<Experience> batch[MaxAgents];
     for (auto [i, j, x, g] : schedule(c, round)) {
       Experience a{}, b{};
       TrainingTask *task = counts ? &counts->tasks[i][x][g] : nullptr;
+      if (c.balancedPartners)
+        contacts[i][j].tasks[4*x+g]++;
       if (c.trialStreams)
-        (i == j ? solo : dialogue) = fresh(i == j ? 24 : 20, trials);
+        (i == j ? solo : dialogue) = fresh(i == j ? 24 : 20,
+                                          trialIndex(round,x,g,i,trials));
       long time = 0;
       if (i == j) {
         int w = 0;
@@ -232,6 +263,8 @@ struct Simulation {
           }
           if (msg.size() == 1)
             break;
+          if (c.balancedPartners && time == long(msg.size())-1)
+            contacts[i][j].received++;
           int w = 0;
           x = respond(j, x, msg, dialogue, w, &b.grad, nullptr, -1, time);
           time += w;
@@ -389,13 +422,14 @@ struct Simulation {
         for (int g = 0; g < 4; g++)
           for (int i = 0; i < c.n; i++) {
             int j = (i + 1 + k % (c.n - 1)) % c.n;
-            startEvaluation(index++);
+            long trial = trialIndex(k,x,g,i,index++);
+            startEvaluation(trial);
             Z before;
             auto msg = speak(i, x, g, common, nullptr, &before);
             // Couple the two evaluations exactly on all non-silent paths.
             // On silence a separate stream samples the conditional policy.
             if (requireStart && msg == Message{2}) {
-              Random extra = fresh(14, index-1);
+              Random extra = fresh(14, trial);
               msg = speak(i, x, g, extra, nullptr, &before, 0, true);
             }
             if (beforeTrial)

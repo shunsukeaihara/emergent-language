@@ -1,4 +1,5 @@
 #pragma once
+#include "partner_tests.hpp"
 #include "initiation_tests.hpp"
 #include "instruction_tests.hpp"
 #include "simulation.hpp"
@@ -146,6 +147,7 @@ void cutoffTests() {
   closeTo(grad[D + 15 + msg[0]], 2. / 3);
 }
 void tests() {
+  partnerTests();
   initiationTests();
   instructionTests();
   cutoffTests();

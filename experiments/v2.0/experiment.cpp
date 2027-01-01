@@ -1,4 +1,5 @@
 #include "initiation.hpp"
+#include "partners.hpp"
 #include "tests.hpp"
 int number(string s) {
   size_t n;
@@ -34,7 +35,7 @@ void exchangeFinal(Simulation &s, int draws) {
       for (int g = 0; g < 4; g++)
         for (int i = 0; i < s.c.n; i++) {
           if (s.c.trialStreams)
-            common = s.fresh(3, index++);
+            common = s.fresh(3, s.trialIndex(k,x,g,i,index++));
           auto msg = s.speak(i, x, g, common, nullptr);
           if (x == g)
             continue;
@@ -85,6 +86,7 @@ void exchangeFinal(Simulation &s, int draws) {
 }
 struct Diagnostics {
   bool histogram = false, swapAll = false, swapSame = false;
+  bool peers = false, replayAll = false, replaySame = false;
   bool initial = false, required = false, mass = false, tasks = false;
   int draws = 0;
 };
@@ -132,9 +134,10 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
     }
     vector<FirstResponse> rows;
     bool probe = target == points.back() && (d.swapAll || d.swapSame);
+    bool partners = target == points.back() && (d.peers || d.replayAll || d.replaySame);
     frozen.evaluate(160, false, false,
                     trace && target == points.back() ? &cout : nullptr, {},
-                    d.histogram || probe ? &rows : nullptr);
+                    d.histogram || probe || partners ? &rows : nullptr);
     if (direct && target == points.back())
       evaluateDirect(frozen);
     if (exchange && target == points.back())
@@ -155,6 +158,24 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
       for (int i = 0; i < c.n; i++)
         cout << " " << train.observations[i] << " " << train.choices[i];
       cout << '\n';
+      if (c.balancedPartners)
+        reportContacts(train, cout);
+    }
+    if (partners) {
+      if (d.peers) {
+        auto p = compareListeners(frozen, rows);
+        cout << "peers " << p.n << " " << p.same << " " << p.sameCorrect
+             << " " << p.different << " " << p.differentCorrect << '\n';
+      }
+      for (bool same : {false,true}) {
+        if (!(same ? d.replaySame : d.replayAll))
+          continue;
+        auto p = replayDialogue(frozen, rows, same);
+        auto &e = p.changes;
+        cout << "replay " << same << " " << p.stats.n << " " << p.stats.first
+             << " " << p.stats.last << " " << e.eligible << " " << e.changed
+             << " " << e.missing << " " << e.noAlternative << '\n';
+      }
     }
     if (d.histogram)
       distribution(rows, cout);
@@ -216,6 +237,16 @@ int main(int argc, char **argv) try {
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
     check(flags.insert(flag).second);
+    if (flag == "--balanced-partners") {
+      c.balancedPartners = true;
+      continue;
+    }
+    if (flag == "--peer-probe" || flag == "--replay-all" || flag == "--replay-same") {
+      if (flag == "--peer-probe") d.peers = true;
+      if (flag == "--replay-all") d.replayAll = true;
+      if (flag == "--replay-same") d.replaySame = true;
+      continue;
+    }
     if (flag == "--eval-initial") {
       d.initial = true;
       continue;
@@ -286,6 +317,8 @@ int main(int argc, char **argv) try {
   }
   check(argc == 9 || arg + 1 < argc);
   c.validate();
+  if (d.peers || d.replayAll || d.replaySame)
+    check(c.trialStreams && c.maxTime > 0);
   if (flags.count("--require-start-rounds") || d.required || d.tasks || d.mass || d.draws)
     check(c.gen == "rnn" && c.reader == "map" && c.n == 2 && !c.solo &&
           c.dialogs == 1 && !c.reinstruct && c.trialStreams &&

@@ -34,7 +34,7 @@ struct Probe {
 array<Probe, 2> swapFirst(Simulation &s, const vector<FirstResponse> &rows,
                           bool same) {
   // Group by actual listener, including the self branch. Multiplicity matters.
-  Pool pools[3][3][4];
+  Pool pools[MaxAgents][MaxAgents][4];
   for (auto &r : rows) {
     auto [i, j, x, g] = r.trial;
     if (x != g && r.msg.size() > 1 && r.msg.back() == 2)
