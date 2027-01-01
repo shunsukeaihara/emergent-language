@@ -7,9 +7,29 @@ struct Trial {
 };
 vector<Trial> schedule(Config c, int round) {
   vector<Trial> trials;
+  if (c.balancedPartners) {
+    // Every task uses a permutation without fixed points. Rotate the
+    // permutation over a full cycle, then randomize task allocations again.
+    int period = c.n - 1;
+    uint64_t seed = uint64_t(c.seed) << 32;
+    Engine order(seed + round), pairing(seed + 20000 + round / period);
+    array<int,16> tasks, shifts;
+    iota(tasks.begin(), tasks.end(), 0);
+    for (int t = 0; t < 16; ++t)
+      shifts[t] = t % period;
+    shuffle(tasks.begin(), tasks.end(), order);
+    shuffle(shifts.begin(), shifts.end(), pairing);
+    for (int t : tasks) {
+      int step = 1 + (shifts[t] + round) % period;
+      for (int i = 0; i < c.n; ++i)
+        trials.push_back({i, (i + step) % c.n, t / 4, t % 4});
+    }
+    return trials;
+  }
   for (int k = 0; k < c.dialogs + c.solo; k++) {
     int block = round * c.dialogs + k;
-    Engine partners((uint64_t(c.seed) << 32) + 1000 + block / 2);
+    Engine partners((uint64_t(c.seed) << 32) +
+                    (c.trialStreams ? 30000 : 1000) + block / 2);
     array<int, 16> tasks;
     iota(tasks.begin(), tasks.end(), 0);
     shuffle(tasks.begin(), tasks.end(), partners);
@@ -61,7 +81,7 @@ struct Stats {
   Cuts cuts;
   long n = 0, first = 0, last = 0, fast = 0, time = 0, silent = 0, empty = 0,
        unchanged = 0, repeated = 0, lost = 0, turns = 0;
-  long utterances = 0, recovered = 0;
+  long utterances = 0, recovered = 0, writes = 0;
   void write(ostream &o) const {
     o << n << ' ' << first << ' ' << last << ' ' << fast << ' ' << time << ' '
       << silent << ' ' << empty << ' ' << unchanged << ' ' << repeated << ' '
@@ -105,17 +125,42 @@ struct Experience {
   Params grad{};
   double payoff;
 };
+// Normal evaluation only. Keep the pre-response streams for paired probes.
+struct FirstResponse {
+  Trial trial;
+  int own;
+  Message msg;
+  int state; // -1 for an incomplete first message or response
+  Random before;
+};
+// Completed words are indexed a,b,aa,ab,ba,bb (EOS is not a symbol).
+int wordIndex(const Message &m) {
+  check((m.size() == 2 || m.size() == 3) && m.back() == 2);
+  return m.size() == 2 ? m[0] : 2 + 2*m[0] + m[1];
+}
+struct TrainingTask {
+  long silent = 0, unfinished = 0, words[6]{}, writes = 0, ends[5]{};
+  double payoff = 0;
+};
+struct TaskCounts {
+  TrainingTask tasks[2][4][4]{};
+  double gradSq[2]{}, updateSq[2]{};
+};
 struct Simulation {
   Config c;
   vector<Model> agents;
   Random dialogue, solo, common, other, self;
-  long total = 0, soloTime = 0, observations[3]{}, choices[3]{}, wins = 0,
+  long total = 0, soloTime = 0, observations[MaxAgents]{}, choices[MaxAgents]{}, wins = 0,
        trials = 0;
   double returns = 0, gradSq = 0, updateSq = 0;
   Timing gen, read, action, update;
   Cuts cuts;
-  Stats stats[2][2][3][3]{};
-  vector<Record> records[3][4];
+  Stats stats[2][2][MaxAgents][MaxAgents]{};
+  vector<Record> records[MaxAgents][4];
+  struct Contacts {
+    long tasks[16]{}, received = 0;
+  };
+  Contacts contacts[MaxAgents][MaxAgents]{};
   Simulation(Config c)
       : c(c), dialogue(key(1)), solo(key(2)), common(key(3)), other(key(4)),
         self(key(5)) {
@@ -124,8 +169,25 @@ struct Simulation {
       agents.emplace_back(c, init);
   }
   uint64_t key(int k) const { return (uint64_t(c.seed) << 32) + k * 1000000; }
+  // Reserve four streams per trial. Trial indices are fixed by the schedule,
+  // never by the number of symbols, actions or turns in earlier dialogues.
+  Random fresh(int purpose, long index) const {
+    return Random(key(purpose) + 4 * index);
+  }
+  // Fixed stride keeps a speaker's draws paired when other agents are added.
+  long trialIndex(int round, int x, int g, int i, long fallback) const {
+    return c.balancedPartners ? ((long(round) * 16 + 4*x + g) * MaxAgents + i)
+                              : fallback;
+  }
+  void startEvaluation(long index) {
+    if (c.trialStreams) {
+      common = fresh(3, index);
+      other = fresh(4, index);
+      self = fresh(5, index);
+    }
+  }
   Message speak(int i, int x, int g, Random &r, Params *grad,
-                Z *before = nullptr, long time = 0) {
+                Z *before = nullptr, long time = 0, bool requireStart = false) {
     long t = cpu();
     Model &m = agents[i];
     m.start(grad);
@@ -133,7 +195,7 @@ struct Simulation {
     Z z = m.intent(x, g);
     if (before)
       *before = z;
-    auto msg = m.say(x, z, r, score, time);
+    auto msg = m.say(x, z, r, score, time, requireStart);
     if (grad) {
       m.backward(score, *grad);
       gen.add(cpu() - t, msg.size() - 1);
@@ -165,10 +227,16 @@ struct Simulation {
     }
     return x;
   }
-  void train(int round) {
-    vector<Experience> batch[3];
+  void train(int round, TaskCounts *counts = nullptr) {
+    vector<Experience> batch[MaxAgents];
     for (auto [i, j, x, g] : schedule(c, round)) {
       Experience a{}, b{};
+      TrainingTask *task = counts ? &counts->tasks[i][x][g] : nullptr;
+      if (c.balancedPartners)
+        contacts[i][j].tasks[4*x+g]++;
+      if (c.trialStreams)
+        (i == j ? solo : dialogue) = fresh(i == j ? 24 : 20,
+                                          trialIndex(round,x,g,i,trials));
       long time = 0;
       if (i == j) {
         int w = 0;
@@ -177,7 +245,16 @@ struct Simulation {
         soloTime += time;
       } else
         while (true) {
-          auto msg = speak(i, x, g, dialogue, &a.grad, nullptr, time);
+          auto msg = speak(i, x, g, dialogue, &a.grad, nullptr, time,
+                           round < c.requireStartRounds);
+          if (task) {
+            if (msg.back() != 2)
+              task->unfinished++;
+            else if (msg.size() == 1)
+              task->silent++;
+            else
+              task->words[wordIndex(msg)]++;
+          }
           time += msg.size() - 1;
           if (msg.back() != 2) {
             cuts.speech(c, msg);
@@ -186,18 +263,28 @@ struct Simulation {
           }
           if (msg.size() == 1)
             break;
+          if (c.balancedPartners && time == long(msg.size())-1)
+            contacts[i][j].received++;
           int w = 0;
           x = respond(j, x, msg, dialogue, w, &b.grad, nullptr, -1, time);
           time += w;
+          if (task) {
+            task->writes += w;
+            task->ends[x+1]++; // -1 denotes an action overrun
+          }
           if (x < 0) {
             cuts.dialogue++;
             break;
           }
+          if (!c.reinstruct)
+            break;
         }
       total += time;
       wins += x == g;
       trials++;
       a.payoff = b.payoff = reward(x, g, time);
+      if (task)
+        task->payoff += a.payoff;
       returns += a.payoff;
       batch[i].push_back(a);
       if (i != j)
@@ -222,6 +309,10 @@ struct Simulation {
         check(isfinite(v));
         gradSq += gradient[k] * gradient[k];
         updateSq += (v - old) * (v - old);
+        if (counts) {
+          counts->gradSq[i] += gradient[k] * gradient[k];
+          counts->updateSq[i] += (v - old) * (v - old);
+        }
       }
     }
     update.add(cpu() - t, c.n);
@@ -231,14 +322,14 @@ struct Simulation {
     Stats &stats;
     function<void(int, Message &)> later;
   };
-  void branch(Trial trial, int own, Message msg, Z before, bool log,
+  int branch(Trial trial, int own, Message msg, Z before, bool log,
               ostream *trace = nullptr, Random *paired = nullptr,
               Replay *replay = nullptr) {
     auto [i, j, x, g] = trial;
     Random &r = paired ? *paired : (own ? self : other);
     Stats scratch;
     Stats &s = replay ? replay->stats : (paired ? scratch : stats[x == g][own][i][j]);
-    long firstBefore = s.first;
+    int firstState = -1;
     s.n++;
     s.silent += msg.size() == 1 && msg.back() == 2;
     long time = 0;
@@ -257,13 +348,13 @@ struct Simulation {
       if (long(msg.size()) - 1 > c.remaining(time)) {
         s.cuts.dialogue++;
         s.time += c.maxTime;
-        return;
+        return firstState;
       }
       time += msg.size() - 1;
       if (msg.back() != 2) {
         s.cuts.speech(c, msg);
         s.time += time;
-        return;
+        return firstState;
       }
       if (msg.size() == 1)
         break;
@@ -273,12 +364,14 @@ struct Simulation {
       int y =
           respond(own ? i : j, x, msg, r, w, nullptr, &after, -1, time, trace);
       time += w;
+      s.writes += w;
       if (y < 0) {
         s.cuts.dialogue++;
         s.time += time;
-        return;
+        return firstState;
       }
       if (prev.empty()) {
+        firstState = y;
         s.first += y == g;
         if (own && log && x != g)
           records[i][x].push_back({before, after, msg});
@@ -290,16 +383,21 @@ struct Simulation {
       s.lost += x == g && y != g;
       x = y;
       prev = move(msg);
+      if (!c.reinstruct)
+        break;
       msg = speak(i, x, g, r, nullptr, nullptr, time);
       if (replay && msg.size() > 1 && msg.back() == 2)
         replay->later(x, msg);
     }
-    if (prev.empty())
+    if (prev.empty()) {
+      firstState = x;
       s.first += x == g;
+    }
     s.time += time;
     s.last += x == g;
-    s.recovered += x == g && firstBefore == s.first;
+    s.recovered += x == g && firstState != g;
     s.fast += x == g && time <= 6;
+    return firstState;
   }
   Stats aggregate(int own) const {
     Stats a;
@@ -315,14 +413,25 @@ struct Simulation {
   }
   bool evaluate(int repeats = 160, bool log = true, bool early = true,
                 ostream *trace = nullptr,
-                function<void(int, Trial, const Message &)> beforeTrial = {}) {
+                function<void(int, Trial, const Message &)> beforeTrial = {},
+                vector<FirstResponse> *responses = nullptr,
+                bool requireStart = false) {
+    long index = 0;
     for (int k = 0; k < repeats; k++) {
       for (int x = 0; x < 4; x++)
         for (int g = 0; g < 4; g++)
           for (int i = 0; i < c.n; i++) {
             int j = (i + 1 + k % (c.n - 1)) % c.n;
+            long trial = trialIndex(k,x,g,i,index++);
+            startEvaluation(trial);
             Z before;
             auto msg = speak(i, x, g, common, nullptr, &before);
+            // Couple the two evaluations exactly on all non-silent paths.
+            // On silence a separate stream samples the conditional policy.
+            if (requireStart && msg == Message{2}) {
+              Random extra = fresh(14, trial);
+              msg = speak(i, x, g, extra, nullptr, &before, 0, true);
+            }
             if (beforeTrial)
               beforeTrial(k, {i, j, x, g}, msg);
             // Replay self using the other branch's pre-trial streams. Its
@@ -332,8 +441,11 @@ struct Simulation {
               if (trace)
                 *trace << "trace " << k << " " << x << " " << g << " " << i
                        << " " << j << " " << mode;
-              branch({i, j, x, g}, mode != 0, msg, before, log && mode != 2,
-                     trace, mode == 2 ? &paired : nullptr);
+              Random pre = mode ? self : other;
+              int y = branch({i, j, x, g}, mode != 0, msg, before, log && mode != 2,
+                             trace, mode == 2 ? &paired : nullptr);
+              if (responses && mode < 2)
+                responses->push_back({{i, j, x, g}, mode, msg, y, pre});
               if (trace)
                 *trace << '\n';
             }

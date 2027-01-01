@@ -1,10 +1,14 @@
 #pragma once
 #include "math.hpp"
+constexpr int MaxAgents = 9;
 struct Config {
   string gen, reader, transform;
   int shared, n, dialogs, solo, seed;
   int maxMessage = 0, maxTime = 0;
   bool independentPartners = false;
+  bool reinstruct = true, trialStreams = false;
+  int requireStartRounds = 0;
+  bool balancedPartners = false;
   bool limited() const { return maxMessage || maxTime; }
   long remaining(long time) const {
     return maxTime ? maxTime - time : numeric_limits<long>::max();
@@ -12,7 +16,12 @@ struct Config {
   void validate() const {
     check(maxMessage >= 0 && maxTime >= 0);
     bool independent = reader == "independent";
-    check((shared == 0 || shared == 1) && (n == 2 || n == 3) &&
+    if (balancedPartners)
+      check(n >= 2 && n <= MaxAgents && 16 % (n - 1) == 0 &&
+            dialogs == 1 && !solo && trialStreams && !independentPartners);
+    else
+      check(n == 2 || n == 3);
+    check((shared == 0 || shared == 1) &&
           (dialogs == 1 || dialogs == 2) &&
           (solo == 0 || (solo == 1 && dialogs == 1)) && seed >= 0);
     if (gen == "flow")
@@ -198,7 +207,13 @@ struct Model {
     }
   };
   using Message = vector<int>;
-  Message say(int x, Z z, Random &r, V &score, long time = 0) {
+  // Mask only the initial EOS in the speaker. The MAP likelihood stays ternary.
+  Arr<2> startProbabilities(Z h, Z z) {
+    auto a = logits(h, z);
+    return probs(Arr<2>{a[0], a[1]});
+  }
+  Message say(int x, Z z, Random &r, V &score, long time = 0,
+              bool requireStart = false) {
     long limit = cfg.remaining(time);
     if (cfg.maxMessage)
       limit = min(limit, long(cfg.maxMessage));
@@ -210,7 +225,9 @@ struct Model {
       while (true) {
         cost.tokens++;
         int c;
-        if (cfg.gen == "flow") {
+        if (requireStart && msg.empty()) {
+          c = choose(startProbabilities(h, z), r.symbols, score);
+        } else if (cfg.gen == "flow") {
           Flow f(*this, h, cfg.transform == "fixed" ? initial : h, state);
           c = choose(f.p, r.symbols, score);
           state = f.apply(state, c, false);

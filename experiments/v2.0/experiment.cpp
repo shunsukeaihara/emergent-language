@@ -1,4 +1,5 @@
-#include "simulation.hpp"
+#include "initiation.hpp"
+#include "partners.hpp"
 #include "tests.hpp"
 int number(string s) {
   size_t n;
@@ -28,10 +29,13 @@ void evaluateDirect(Simulation &frozen) {
 void exchangeFinal(Simulation &s, int draws) {
   Random common(s.key(3)), probe(s.key(10));
   map<pair<int, Message>, int> words;
+  long index = 0;
   for (int k = 0; k < 160; k++)
     for (int x = 0; x < 4; x++)
       for (int g = 0; g < 4; g++)
         for (int i = 0; i < s.c.n; i++) {
+          if (s.c.trialStreams)
+            common = s.fresh(3, s.trialIndex(k,x,g,i,index++));
           auto msg = s.speak(i, x, g, common, nullptr);
           if (x == g)
             continue;
@@ -80,8 +84,32 @@ void exchangeFinal(Simulation &s, int draws) {
   }
   cout << setprecision(15);
 }
+struct Diagnostics {
+  bool histogram = false, swapAll = false, swapSame = false;
+  bool peers = false, replayAll = false, replaySame = false;
+  bool initial = false, required = false, mass = false, tasks = false;
+  int draws = 0;
+};
+void reportEval(const Simulation &frozen, const char *tag, bool histogram) {
+  const Config &c = frozen.c;
+  for (int matched : {0, 1})
+    for (int own : {0, 1})
+      for (int i = 0; i < c.n; i++)
+        for (int j = 0; j < c.n; j++)
+          if (i != j) {
+            cout << tag << " " << matched << " " << own << " " << i << " " << j
+                 << " ";
+            const Stats &stats = frozen.stats[matched][own][i][j];
+            stats.write(cout);
+            if (c.limited())
+              cout << " " << stats.cuts.message << " " << stats.cuts.dialogue;
+            if (histogram)
+              cout << " " << stats.writes << " " << stats.utterances;
+            cout << '\n';
+          }
+}
 void curve(Config c, const vector<int> &points, bool trace, bool counts,
-           bool direct, int exchange) {
+           bool direct, int exchange, Diagnostics d) {
   Simulation train(c);
   int round = 0;
   for (int target : points) {
@@ -89,8 +117,9 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
          writes = train.action.units;
     double returns = train.returns, grad = train.gradSq,
            update = train.updateSq;
+    TaskCounts tasks;
     while (round < target)
-      train.train(round++);
+      train.train(round++, d.tasks ? &tasks : nullptr);
     // A fresh evaluator resets all branch streams and cannot update the
     // learner.
     Simulation frozen(c);
@@ -103,8 +132,12 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
       }
       w = train.agents[i].weights;
     }
+    vector<FirstResponse> rows;
+    bool probe = target == points.back() && (d.swapAll || d.swapSame);
+    bool partners = target == points.back() && (d.peers || d.replayAll || d.replaySame);
     frozen.evaluate(160, false, false,
-                    trace && target == points.back() ? &cout : nullptr);
+                    trace && target == points.back() ? &cout : nullptr, {},
+                    d.histogram || probe || partners ? &rows : nullptr);
     if (direct && target == points.back())
       evaluateDirect(frozen);
     if (exchange && target == points.back())
@@ -119,25 +152,72 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
     if (c.limited())
       cout << "cuts " << train.cuts.message << " " << train.cuts.dialogue
            << '\n';
-    for (int matched : {0, 1})
-      for (int own : {0, 1})
-        for (int i = 0; i < c.n; i++)
-          for (int j = 0; j < c.n; j++)
-            if (i != j) {
-              cout << "eval " << matched << " " << own << " " << i << " " << j
-                   << " ";
-              const Stats &stats = frozen.stats[matched][own][i][j];
-              stats.write(cout);
-              if (c.limited())
-                cout << " " << stats.cuts.message << " " << stats.cuts.dialogue;
-              cout << '\n';
-            }
+    reportEval(frozen, "eval", d.histogram);
     if (counts) {
       cout << "experience " << train.soloTime;
       for (int i = 0; i < c.n; i++)
         cout << " " << train.observations[i] << " " << train.choices[i];
       cout << '\n';
+      if (c.balancedPartners)
+        reportContacts(train, cout);
     }
+    if (partners) {
+      if (d.peers) {
+        auto p = compareListeners(frozen, rows);
+        cout << "peers " << p.n << " " << p.same << " " << p.sameCorrect
+             << " " << p.different << " " << p.differentCorrect << '\n';
+      }
+      for (bool same : {false,true}) {
+        if (!(same ? d.replaySame : d.replayAll))
+          continue;
+        auto p = replayDialogue(frozen, rows, same);
+        auto &e = p.changes;
+        cout << "replay " << same << " " << p.stats.n << " " << p.stats.first
+             << " " << p.stats.last << " " << e.eligible << " " << e.changed
+             << " " << e.missing << " " << e.noAlternative << '\n';
+      }
+    }
+    if (d.histogram)
+      distribution(rows, cout);
+    if (probe)
+      for (bool same : {false, true}) {
+        if (!(same ? d.swapSame : d.swapAll))
+          continue;
+        auto result = swapFirst(frozen, rows, same);
+        for (int own : {0, 1}) {
+          auto &p = result[own];
+          auto &e = p.edits;
+          cout << "swap " << same << " " << own << " " << p.n << " " << p.first
+               << " " << e.eligible << " " << e.changed << " " << e.noAlternative
+               << '\n';
+        }
+      }
+    if (d.tasks)
+      reportTasks(tasks, train, cout);
+    if (d.required) {
+      Simulation required(c);
+      for (int i = 0; i < c.n; ++i)
+        required.agents[i].weights = train.agents[i].weights;
+      vector<FirstResponse> paired;
+      required.evaluate(160, false, false, nullptr, {},
+                        d.histogram ? &paired : nullptr, true);
+      reportEval(required, "required", d.histogram);
+      if (d.histogram) {
+        check(paired.size() == rows.size());
+        for (size_t k = 0; k < rows.size(); ++k)
+          if (rows[k].msg.size() > 1)
+            check(paired[k].msg == rows[k].msg && paired[k].state == rows[k].state);
+        distribution(paired, cout, "required_hist");
+      }
+      for (int i = 0; i < c.n; ++i)
+        check(required.agents[i].weights == train.agents[i].weights);
+    }
+    if (d.mass)
+      reportMass(frozen, cout);
+    if (d.draws)
+      probeAll(frozen, d.draws, cout);
+    for (int i = 0; i < c.n; ++i)
+      check(frozen.agents[i].weights == train.agents[i].weights);
     cout << flush;
   }
   cout << "end curve " << cpu() << endl;
@@ -151,44 +231,98 @@ int main(int argc, char **argv) try {
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
   int arg = 9, exchange = 0;
-  bool message = false, time = false, trace = false, counts = false,
-       direct = false;
+  Diagnostics d;
+  bool trace = false, counts = false, direct = false;
+  set<string> flags;
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
-    if (flag == "--exchange-final" && !exchange) {
+    check(flags.insert(flag).second);
+    if (flag == "--balanced-partners") {
+      c.balancedPartners = true;
+      continue;
+    }
+    if (flag == "--peer-probe" || flag == "--replay-all" || flag == "--replay-same") {
+      if (flag == "--peer-probe") d.peers = true;
+      if (flag == "--replay-all") d.replayAll = true;
+      if (flag == "--replay-same") d.replaySame = true;
+      continue;
+    }
+    if (flag == "--eval-initial") {
+      d.initial = true;
+      continue;
+    }
+    if (flag == "--eval-required-start") {
+      d.required = true;
+      continue;
+    }
+    if (flag == "--message-probabilities") {
+      d.mass = true;
+      continue;
+    }
+    if (flag == "--task-counts") {
+      d.tasks = true;
+      continue;
+    }
+    if (flag == "--histogram") {
+      d.histogram = true;
+      continue;
+    }
+    if (flag == "--swap-all" || flag == "--swap-same") {
+      (flag == "--swap-all" ? d.swapAll : d.swapSame) = true;
+      continue;
+    }
+    if (flag == "--exchange-final") {
       check(arg < argc);
       exchange = number(argv[arg++]);
       check(exchange > 0);
       continue;
     }
-    if (flag == "--direct-final" && !direct) {
+    if (flag == "--direct-final") {
       direct = true;
       continue;
     }
-    if (flag == "--counts" && !counts) {
+    if (flag == "--counts") {
       counts = true;
       continue;
     }
-    if (flag == "--independent-partners" && !c.independentPartners) {
+    if (flag == "--independent-partners") {
       c.independentPartners = true;
       continue;
     }
-    if (flag == "--trace-final" && !trace) {
+    if (flag == "--trace-final") {
       trace = true;
       continue;
     }
     check(arg < argc);
-    if (flag == "--max-message" && !message) {
-      message = true;
-      c.maxMessage = number(argv[arg++]);
-    } else if (flag == "--max-time" && !time) {
-      time = true;
-      c.maxTime = number(argv[arg++]);
-    } else
-      throw invalid_argument("unknown or repeated limit");
+    string value = argv[arg++];
+    if (flag == "--require-start-rounds") {
+      c.requireStartRounds = number(value);
+      check(c.requireStartRounds >= 0);
+    } else if (flag == "--probe-draws-per-half") {
+      d.draws = number(value);
+      // The 96 probe groups must stay inside this seed's key range.
+      check(d.draws > 0 && 32000000L + 4L*96*d.draws <= (1L << 32));
+    } else if (flag == "--reinstruct") {
+      check(value == "0" || value == "1");
+      c.reinstruct = value == "1";
+    } else if (flag == "--streams") {
+      check(value == "legacy" || value == "trial");
+      c.trialStreams = value == "trial";
+    } else if (flag == "--max-message")
+      c.maxMessage = number(value);
+    else if (flag == "--max-time")
+      c.maxTime = number(value);
+    else
+      throw invalid_argument("unknown option");
   }
   check(argc == 9 || arg + 1 < argc);
   c.validate();
+  if (d.peers || d.replayAll || d.replaySame)
+    check(c.trialStreams && c.maxTime > 0);
+  if (flags.count("--require-start-rounds") || d.required || d.tasks || d.mass || d.draws)
+    check(c.gen == "rnn" && c.reader == "map" && c.n == 2 && !c.solo &&
+          c.dialogs == 1 && !c.reinstruct && c.trialStreams &&
+          c.maxMessage == 2 && c.maxTime >= 2);
   cout << setprecision(15) << "config";
   for (int i = 1; i < argc; i++)
     cout << " " << argv[i];
@@ -200,7 +334,10 @@ int main(int argc, char **argv) try {
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);
     }
-    curve(c, points, trace, counts, direct, exchange);
+    check(c.requireStartRounds <= points.back());
+    if (d.initial)
+      points.insert(points.begin(), 0);
+    curve(c, points, trace, counts, direct, exchange, d);
     return 0;
   }
   Simulation s(c);

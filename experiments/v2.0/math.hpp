@@ -77,8 +77,8 @@ Z operator-(Z a, Z b) {
   return a;
 }
 Z operator*(V a, Z b) {
-  for (auto &v : b)
-    v = a * v;
+  for (size_t i = 0; i < b.size(); ++i)
+    b[i] = a * b[i];
   return b;
 }
 V dot(Z a, Z b) {
@@ -150,8 +150,8 @@ template <size_t N> Arr<N> probs(Arr<N> a) {
     v = exponent(v - top);
     s = s + v;
   }
-  for (auto &v : a)
-    v = v / s;
+  for (size_t i = 0; i < N; ++i)
+    a[i] = a[i] / s;
   return a;
 }
 template <size_t N> int choose(Arr<N> p, Stream &r, V &score) {

@@ -7,7 +7,7 @@ mkdir -p "$out"
 python3 records.py verify
 python3 records.py manifest >"$out/manifest.new"
 cmp raw/manifest "$out/manifest.new"
-sha256sum Makefile *.hpp *.cpp stop.sh records.py ../v2.0/{model,simulation,math}.hpp \
+sha256sum Makefile *.hpp *.cpp stop.sh records.py ../v2.0/{model,simulation,math,pool}.hpp \
   ../v1.0/{rnn,model}.hpp build/evaluate raw/manifest >"$out/version.new"
 if [[ -f $out/version ]]; then
   cmp "$out/version" "$out/version.new"
