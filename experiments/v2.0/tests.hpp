@@ -1,4 +1,5 @@
 #pragma once
+#include "initiation_tests.hpp"
 #include "instruction_tests.hpp"
 #include "simulation.hpp"
 void closeTo(double x, double y, double eps = 1e-8) {
@@ -145,6 +146,7 @@ void cutoffTests() {
   closeTo(grad[D + 15 + msg[0]], 2. / 3);
 }
 void tests() {
+  initiationTests();
   instructionTests();
   cutoffTests();
   Model::Likelihood extreme;

@@ -114,6 +114,19 @@ struct FirstResponse {
   int state; // -1 for an incomplete first message or response
   Random before;
 };
+// Completed words are indexed a,b,aa,ab,ba,bb (EOS is not a symbol).
+int wordIndex(const Message &m) {
+  check((m.size() == 2 || m.size() == 3) && m.back() == 2);
+  return m.size() == 2 ? m[0] : 2 + 2*m[0] + m[1];
+}
+struct TrainingTask {
+  long silent = 0, unfinished = 0, words[6]{}, writes = 0, ends[5]{};
+  double payoff = 0;
+};
+struct TaskCounts {
+  TrainingTask tasks[2][4][4]{};
+  double gradSq[2]{}, updateSq[2]{};
+};
 struct Simulation {
   Config c;
   vector<Model> agents;
@@ -146,7 +159,7 @@ struct Simulation {
     }
   }
   Message speak(int i, int x, int g, Random &r, Params *grad,
-                Z *before = nullptr, long time = 0) {
+                Z *before = nullptr, long time = 0, bool requireStart = false) {
     long t = cpu();
     Model &m = agents[i];
     m.start(grad);
@@ -154,7 +167,7 @@ struct Simulation {
     Z z = m.intent(x, g);
     if (before)
       *before = z;
-    auto msg = m.say(x, z, r, score, time);
+    auto msg = m.say(x, z, r, score, time, requireStart);
     if (grad) {
       m.backward(score, *grad);
       gen.add(cpu() - t, msg.size() - 1);
@@ -186,10 +199,11 @@ struct Simulation {
     }
     return x;
   }
-  void train(int round) {
+  void train(int round, TaskCounts *counts = nullptr) {
     vector<Experience> batch[3];
     for (auto [i, j, x, g] : schedule(c, round)) {
       Experience a{}, b{};
+      TrainingTask *task = counts ? &counts->tasks[i][x][g] : nullptr;
       if (c.trialStreams)
         (i == j ? solo : dialogue) = fresh(i == j ? 24 : 20, trials);
       long time = 0;
@@ -200,7 +214,16 @@ struct Simulation {
         soloTime += time;
       } else
         while (true) {
-          auto msg = speak(i, x, g, dialogue, &a.grad, nullptr, time);
+          auto msg = speak(i, x, g, dialogue, &a.grad, nullptr, time,
+                           round < c.requireStartRounds);
+          if (task) {
+            if (msg.back() != 2)
+              task->unfinished++;
+            else if (msg.size() == 1)
+              task->silent++;
+            else
+              task->words[wordIndex(msg)]++;
+          }
           time += msg.size() - 1;
           if (msg.back() != 2) {
             cuts.speech(c, msg);
@@ -212,6 +235,10 @@ struct Simulation {
           int w = 0;
           x = respond(j, x, msg, dialogue, w, &b.grad, nullptr, -1, time);
           time += w;
+          if (task) {
+            task->writes += w;
+            task->ends[x+1]++; // -1 denotes an action overrun
+          }
           if (x < 0) {
             cuts.dialogue++;
             break;
@@ -223,6 +250,8 @@ struct Simulation {
       wins += x == g;
       trials++;
       a.payoff = b.payoff = reward(x, g, time);
+      if (task)
+        task->payoff += a.payoff;
       returns += a.payoff;
       batch[i].push_back(a);
       if (i != j)
@@ -247,6 +276,10 @@ struct Simulation {
         check(isfinite(v));
         gradSq += gradient[k] * gradient[k];
         updateSq += (v - old) * (v - old);
+        if (counts) {
+          counts->gradSq[i] += gradient[k] * gradient[k];
+          counts->updateSq[i] += (v - old) * (v - old);
+        }
       }
     }
     update.add(cpu() - t, c.n);
@@ -348,7 +381,8 @@ struct Simulation {
   bool evaluate(int repeats = 160, bool log = true, bool early = true,
                 ostream *trace = nullptr,
                 function<void(int, Trial, const Message &)> beforeTrial = {},
-                vector<FirstResponse> *responses = nullptr) {
+                vector<FirstResponse> *responses = nullptr,
+                bool requireStart = false) {
     long index = 0;
     for (int k = 0; k < repeats; k++) {
       for (int x = 0; x < 4; x++)
@@ -358,6 +392,12 @@ struct Simulation {
             startEvaluation(index++);
             Z before;
             auto msg = speak(i, x, g, common, nullptr, &before);
+            // Couple the two evaluations exactly on all non-silent paths.
+            // On silence a separate stream samples the conditional policy.
+            if (requireStart && msg == Message{2}) {
+              Random extra = fresh(14, index-1);
+              msg = speak(i, x, g, extra, nullptr, &before, 0, true);
+            }
             if (beforeTrial)
               beforeTrial(k, {i, j, x, g}, msg);
             // Replay self using the other branch's pre-trial streams. Its

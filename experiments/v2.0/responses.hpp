@@ -3,7 +3,8 @@
 #include <tuple>
 
 // Normal first messages and post-stop states, including every failed trial.
-void distribution(const vector<FirstResponse> &rows, ostream &out) {
+void distribution(const vector<FirstResponse> &rows, ostream &out,
+                  const char *tag = "hist") {
   map<tuple<int, int, int, int, string>, array<int, 5>> counts;
   for (auto &r : rows) {
     auto [i, j, x, g] = r.trial;
@@ -18,7 +19,7 @@ void distribution(const vector<FirstResponse> &rows, ostream &out) {
   }
   for (auto &[key, states] : counts) {
     auto &[i, j, x, g, word] = key;
-    out << "hist " << i << " " << j << " " << x << " " << g << " " << word;
+    out << tag << " " << i << " " << j << " " << x << " " << g << " " << word;
     for (int n : states)
       out << " " << n;
     out << '\n';
