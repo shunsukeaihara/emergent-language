@@ -14,7 +14,7 @@ def read(name):
 
 
 def models():
-    rows = [r for r in read('../v2.0/factorial_runs.csv')
+    rows = [r for r in read('../../v2.0/factorial_runs.csv')
             if r['rounds']=='10000' and r['condition'] in ('2D','3D')]
     estimates = {}
     for model in sorted({r['model'] for r in rows}):

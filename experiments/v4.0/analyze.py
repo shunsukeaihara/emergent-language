@@ -1,26 +1,17 @@
 """Aggregate saved records by independently trained population. No simulation."""
 import argparse
-import hashlib
 import math
 from collections import defaultdict
 from itertools import product
 from statistics import mean, stdev
 
 from records import BITS, POINTS, ROOT, STAGES, read_run, require, write
+from provenance import check_version
 
 
 def collect(stage):
     root = ROOT/'raw'/stage
-    # Check the recorded simulator sources, without requiring a built binary.
-    version = (root/'version').read_text()
-    files = {name: digest for digest, name in map(str.split, version.splitlines())}
-    require('../v2.0/experiment.cpp' in files and 'run.sh' in files, root)
-    for name, digest in files.items():
-        if name != '../v2.0/build/experiment':
-            require(hashlib.sha256((ROOT/name).read_bytes()).hexdigest() == digest, name)
-    if stage != 'pilot':
-        require(version == (ROOT/'raw/pilot/version').read_text(), 'different pilot build')
-    revision = (root/'environment').read_text().splitlines()[0]
+    revision = check_version(root)
     limits = (2,) if stage == 'verify' else (2, 16)
     plan = list(product(STAGES[stage], BITS, limits))
     names = {f'{s}_{r}_{l}' for s, r, l in plan}

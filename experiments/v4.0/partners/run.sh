@@ -8,12 +8,12 @@ case $1 in
     verify) python3 summary.py explore --require-pass; seeds=({900..915}); sizes=(9 2) ;;
     *) exit 2 ;;
 esac
-make -C ../v2.0
-exe=../v2.0/build/experiment
+make -C ../../v2.0
+exe=../../v2.0/build/experiment
 dir=raw/$1
 mkdir -p raw
 mkdir "$dir"
-sha256sum "$exe" ../v2.0/{Makefile,*.hpp,*.cpp} ../v1.0/{model,rnn}.hpp run.sh >"$dir/version"
+sha256sum "$exe" ../../v2.0/{Makefile,*.hpp,*.cpp} ../../v1.0/{model,rnn}.hpp run.sh >"$dir/version"
 if [[ $1 != pilot ]]; then cmp raw/pilot/version "$dir/version"; fi
 { git rev-parse HEAD; uname -smr; g++ --version; python3 --version; LC_ALL=C lscpu | grep 'Model name'; } >"$dir/environment"
 

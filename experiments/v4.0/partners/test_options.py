@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess
 
-EXE = Path(__file__).resolve().parent.parent/'v2.0/build/experiment'
+EXE = Path(__file__).resolve().parent.parent.parent/'v2.0/build/experiment'
 BASE = '--max-message 16 --max-time 64 --counts --balanced-partners --streams trial --reinstruct 1'.split()
 DIAG = ['--peer-probe','--replay-all','--replay-same']
 

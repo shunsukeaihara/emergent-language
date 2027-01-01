@@ -1,12 +1,12 @@
 """Read a single saved stage, pair independent populations and apply the fixed gates."""
 import argparse
-import hashlib
 import math
 from collections import defaultdict
 from itertools import product
 from statistics import mean, stdev
 
 from readings import ROOT, POINTS, read_run, require, ratio, wilson, write
+from provenance import check_version
 
 SEEDS = {'pilot': (599,), 'explore': range(600,616), 'verify': range(700,730)}
 PERIODS = (0, 3000)
@@ -14,15 +14,7 @@ PERIODS = (0, 3000)
 
 def collect(stage):
     root = ROOT/'raw'/stage
-    version = (root/'version').read_bytes()
-    require(version == (ROOT/'raw/pilot/version').read_bytes(), 'mixed builds')
-    files = {name: digest for digest,name in map(str.split,version.decode().splitlines())}
-    require({'run.sh','../v2.0/build/experiment','../v2.0/initiation.hpp',
-             '../v2.0/experiment.cpp','../v2.0/simulation.hpp'} <= files.keys(), root)
-    for name,digest in files.items():
-        if name != '../v2.0/build/experiment':
-            require(hashlib.sha256((ROOT/name).read_bytes()).hexdigest() == digest, name)
-    revision = (root/'environment').read_text().splitlines()[0]
+    revision = check_version(root, 'initiation.hpp')
     plan = list(product(SEEDS[stage],PERIODS))
     paths = {f'{s}_{k}.{ext}' for s,k in plan for ext in ['txt','status','err']}
     require(all(p.name in paths | {'version','environment'} for p in root.iterdir()),root)

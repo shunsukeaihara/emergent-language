@@ -30,7 +30,7 @@ def draw():
     fig,axes = plt.subplots(2,2,figsize=(12.4,8.1))
     fig.subplots_adjust(left=.08,right=.963,bottom=.09,top=.815,wspace=.23,hspace=.5)
     fig.text(.075,.935,'対話相手を 1 人から 8 人に増やしたときの学習結果',size=17,weight='bold')
-    fig.text(.075,.89,'実験 6    ｜    初期不一致・他者との対話     ・     各人 10,000 更新     ・     乱数種をそろえた 8 組の比較',size=10)
+    fig.text(.075,.89,'実験 4　人数の比較    ｜    初期不一致・他者との対話     ・     各人 10,000 更新     ・     乱数種をそろえた 8 組の比較',size=10)
     for ax in axes.flat:
         ax.set_axisbelow(True)
         ax.grid(axis='y',lw=.7,color='#dce4eb')

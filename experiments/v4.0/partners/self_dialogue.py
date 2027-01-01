@@ -57,7 +57,7 @@ def report(rates):
 
 
 def previous_controls():
-    rows = read(ROOT.parent/'v3.0/stop_runs.csv')
+    rows = read(ROOT.parents[1]/'v3.0/stop_runs.csv')
     for condition in ('2D','3D'):
         for mode in ('normal','a','b','neutral','blind'):
             selected = [r for r in rows if r['model']=='rnn_independent_none'

@@ -4,7 +4,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from readings import ROOT, arguments, read_run
 
-EXE = ROOT.parent/'v2.0/build/experiment'
+EXE = ROOT.parent.parent/'v2.0/build/experiment'
 points = (0, 1, 2)
 full = arguments(599, 1, points, 4)
 base = full[:full.index('--require-start-rounds')]

@@ -1,5 +1,4 @@
 """Parse one completed run. All reported rates use a population as one replicate."""
-import hashlib
 import math
 import sys
 from collections import Counter
@@ -7,8 +6,10 @@ from itertools import product
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0,str(ROOT.parent/'v2.0'))
+sys.path.insert(0,str(ROOT.parents[1]/'v2.0'))
+sys.path.insert(0,str(ROOT.parent))
 from summarize import FIELDS, require, write
+from provenance import check_version
 
 POINTS = (0,35,100,300,1000,3000,5000,7000,10000)
 STAGES = {'pilot': ((799,), (2,9)), 'explore': (range(800,808),(2,3,5,9)),
@@ -119,15 +120,7 @@ def read_run(path,seed,n,points=POINTS):
 
 def collect(stage):
     root = ROOT/'raw'/stage
-    version = (root/'version').read_bytes()
-    require(version==(ROOT/'raw/pilot/version').read_bytes(),'mixed builds')
-    files = {name:digest for digest,name in map(str.split,version.decode().splitlines())}
-    require({'run.sh','../v2.0/build/experiment','../v2.0/partners.hpp',
-             '../v2.0/experiment.cpp','../v2.0/simulation.hpp'}<=files.keys(),root)
-    for name,digest in files.items():
-        if name!='../v2.0/build/experiment':
-            require(hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==digest,name)
-    revision = (root/'environment').read_text().splitlines()[0]
+    revision = check_version(root, 'partners.hpp')
     plan = list(product(*STAGES[stage]))
     allowed = {f'{s}_{n}.{ext}' for s,n in plan for ext in ('txt','status','err')}
     require(all(p.name in allowed|{'version','environment'} for p in root.iterdir()),root)

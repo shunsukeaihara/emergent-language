@@ -1,4 +1,4 @@
-"""Validate a saved experiment 5 run and derive diagnostics without training."""
+"""Validate a saved initiation run and derive diagnostics without training."""
 import math
 import sys
 from collections import Counter
@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import mean
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT.parent/'v4.0'))
+sys.path.insert(0, str(ROOT.parent))
 from records import BITS, FIELDS4, read_histogram, require, summarize_hist, write
 from analyze import ratio, wilson
 

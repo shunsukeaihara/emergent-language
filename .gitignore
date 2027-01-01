@@ -5,3 +5,6 @@ __pycache__/
 *.log
 *.o
 *.exe
+
+/experiments/v4.0/*/raw/
+/experiments/v4.0/*/build/
