@@ -3,12 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 [[ $# == 1 ]] || exit 2
 limits=(64 10)
+parallel=4
 sides=(2 4)
 extra=()
 replay=(--directions --replay-all --replay-same)
 case $1 in
     long|tight) seeds=({1200..1207}); limits=(64 128); sides=(4)
-          if [[ $1 == tight ]]; then limits=(10); replay=(); fi
+          if [[ $1 == tight ]]; then limits=(10); replay=(); parallel=3; fi
           extra=(15000 20000 25000 30000 35000 40000) ;;
     pilot) seeds=(1199) ;;
     explore) python3 summary.py pilot --require-pass; seeds=({1200..1207}) ;;
@@ -37,7 +38,7 @@ run_one() {
 for limit in "${limits[@]}"; do
     for seed in "${seeds[@]}"; do
         for side in "${sides[@]}"; do
-            while (( $(jobs -pr | wc -l) >= 4 )); do wait -n; done
+            while (( $(jobs -pr | wc -l) >= parallel )); do wait -n; done
             run_one "$seed" "$side" "$limit" &
         done
     done
