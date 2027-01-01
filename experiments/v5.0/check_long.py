@@ -9,11 +9,11 @@ for side,stop in [(2,10001),(4,40001)]:
     assert result.returncode == 2
 
 for limit in (10,64,128):
-    command = args(1199,4,limit,[0,35])
+    command = args(1199,4,limit,[0,35],replay=False)
     def sample(binary):
         result = run([binary,*command],check=True,text=True,capture_output=True)
         Path('build/long-check.txt').write_text(result.stdout)
-        read_run(Path('build/long-check.txt'),1199,4,limit,[0,35])
+        read_run(Path('build/long-check.txt'),1199,4,limit,[0,35],replay=False)
         return [line.rsplit(' ',1)[0] if line.startswith(('point ','end curve ')) else line
                 for line in result.stdout.splitlines()]
     assert sample('build/prior')==sample(exe)

@@ -5,9 +5,10 @@ cd "$(dirname "$0")"
 limits=(64 10)
 sides=(2 4)
 extra=()
+replay=(--directions --replay-all --replay-same)
 case $1 in
     long|tight) seeds=({1200..1207}); limits=(64 128); sides=(4)
-          if [[ $1 == tight ]]; then limits=(10); fi
+          if [[ $1 == tight ]]; then limits=(10); replay=(); fi
           extra=(15000 20000 25000 30000 35000 40000) ;;
     pilot) seeds=(1199) ;;
     explore) python3 summary.py pilot --require-pass; seeds=({1200..1207}) ;;
@@ -27,7 +28,7 @@ run_one() {
     local seed=$1 side=$2 limit=$3 file="$dir/${1}_${2}_$3" status=0
     (ulimit -t 900 && ulimit -v 2097152 && exec "$exe" rnn independent none 1 3 1 0 "$seed" \
         --side "$side" --max-message 16 --max-time "$limit" --counts --balanced-partners \
-        --streams trial --reinstruct 1 --eval-initial --words --directions --replay-all --replay-same \
+        --streams trial --reinstruct 1 --eval-initial --words "${replay[@]}" \
         --curve 35 100 300 1000 3000 5000 7000 10000 "${extra[@]}") \
         >"$file.txt" 2>"$file.err" || status=$?
     echo "$status" >"$file.status"

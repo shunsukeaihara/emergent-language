@@ -19,13 +19,14 @@ STAGES = {'pilot': ([1199],[2,4],[10,64]), 'explore': (range(1200,1208),[2,4],[1
 COLUMNS = FIELDS + ['message_cuts','dialogue_cuts']
 
 
-def args(seed,side,limit,points):
+def args(seed,side,limit,points, replay=True):
+    probes = "--directions --replay-all --replay-same " if replay else ""
     return (f'rnn independent none 1 3 1 0 {seed} --side {side} --max-message 16 --max-time {limit} '
             '--counts --balanced-partners --streams trial --reinstruct 1 --eval-initial '
-            '--words --directions --replay-all --replay-same --curve').split()+list(map(str,points[1:]))
+            f'--words {probes}--curve').split()+list(map(str,points[1:]))
 
 
-def read_run(path,seed,side,limit,points=POINTS):
+def read_run(path,seed,side,limit,points=POINTS,replay=True):
     n,states = 3,side**2
     repeats = 2560//states**2
     lines = [line.split() for line in reversed(path.read_text().splitlines())]
@@ -34,7 +35,7 @@ def read_run(path,seed,side,limit,points=POINTS):
         require(lines and lines[-1][:len(start)] == start,(path,key,lines[-1:]))
         return lines.pop()[len(start):]
 
-    require(take('config') == args(seed,side,limit,points),path)
+    require(take('config') == args(seed,side,limit,points,replay),path)
     training, runs, directions, probes = [], [], [], []
     pairs = [(i,j) for i,j in product(range(n),repeat=2) if i!=j]
     prev, exposures = Counter(), Counter()
@@ -115,7 +116,7 @@ def read_run(path,seed,side,limit,points=POINTS):
     scores = alignment(words,states)
     probe = dict(**key,eligible=eligible,A01=scores[0],A02=scores[1],A12=scores[2],A=min(scores),
                  success=100*base['last']/base['n'])
-    for mode,tag in enumerate(['all','length']):
+    for mode,tag in enumerate(['all','length'] if replay else []):
         totals = Counter()
         drops = []
         for row in directions:
@@ -165,7 +166,7 @@ def collect(stage):
             if code or err:
                 reason=f'exit {code} {err}'.strip()
             else:
-                *parts,cpu = read_run(file,seed,side,limit,points)
+                *parts,cpu = read_run(file,seed,side,limit,points,replay=stage!='tight')
                 for name,rows in zip(('training','runs','directions','probes'),parts,strict=True):
                     tables[name].extend(rows)
                 reason='complete'
