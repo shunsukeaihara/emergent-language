@@ -1,3 +1,4 @@
+#include <fstream>
 #include "initiation.hpp"
 #include "partners.hpp"
 #include "tests.hpp"
@@ -90,6 +91,8 @@ struct Diagnostics {
   bool peers = false, replayAll = false, replaySame = false;
   bool initial = false, required = false, mass = false, tasks = false;
   int draws = 0;
+  int bank = 0;
+  string resume, save;
 };
 void reportEval(const Simulation &frozen, const char *tag, bool histogram) {
   const Config &c = frozen.c;
@@ -109,10 +112,41 @@ void reportEval(const Simulation &frozen, const char *tag, bool histogram) {
             cout << '\n';
           }
 }
+// Trial streams and the schedule depend only on the absolute round.
+// Gradients have no momentum. Segment counters restart after a resume.
+string checkpointHeader(const Config &c) {
+  return "grid1 " + to_string(c.seed) + " " + to_string(c.maxTime);
+}
+int restore(Simulation &s, const string &path) {
+  ifstream in(path);
+  string header;
+  getline(in,header);
+  check(header == checkpointHeader(s.c));
+  int round;
+  check((in >> round) && round >= 0 && round <= 1000000);
+  for (auto &agent : s.agents)
+    for (double &w : agent.weights)
+      check((in >> w) && isfinite(w));
+  string extra;
+  check(!(in >> extra) && in.eof());
+  return round;
+}
+void saveGrid(const Simulation &s, int round, const string &path) {
+  ofstream out(path);
+  out << checkpointHeader(s.c) << '\n' << round << '\n'
+      << setprecision(numeric_limits<double>::max_digits10);
+  for (auto &agent : s.agents)
+    for (double w : agent.weights)
+      out << w << '\n';
+  out.close();
+  check(out.good());
+}
 void curve(Config c, const vector<int> &points, bool trace, bool counts,
            bool direct, int exchange, Diagnostics d) {
   Simulation train(c);
-  int round = 0;
+  int round = d.resume.empty() ? 0 : restore(train,d.resume);
+  check(round <= points.front());
+  if (!d.resume.empty()) cout << "resumed " << round << '\n';
   for (int target : points) {
     long turns = train.read.events, symbols = train.gen.units,
          writes = train.action.units;
@@ -124,6 +158,7 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
     // A fresh evaluator resets all branch streams and cannot update the
     // learner.
     Simulation frozen(c);
+    frozen.evaluationBank = uint64_t(d.bank) << 53;
     double displacement = 0;
     for (int i = 0; i < c.n; i++) {
       auto &w = frozen.agents[i].weights;
@@ -248,6 +283,7 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
       check(frozen.agents[i].weights == train.agents[i].weights);
     cout << flush;
   }
+  if (!d.save.empty()) saveGrid(train,round,d.save);
   cout << "end curve " << cpu() << endl;
 }
 int main(int argc, char **argv) try {
@@ -325,7 +361,10 @@ int main(int argc, char **argv) try {
     }
     check(arg < argc);
     string value = argv[arg++];
-    if (flag == "--side") c.side = number(value);
+    if (flag == "--grid-save") d.save = value;
+    else if (flag == "--grid-resume") d.resume = value;
+    else if (flag == "--eval-bank") d.bank = number(value);
+    else if (flag == "--side") c.side = number(value);
     else if (flag == "--require-start-rounds") {
       c.requireStartRounds = number(value);
       check(c.requireStartRounds >= 0);
@@ -348,6 +387,15 @@ int main(int argc, char **argv) try {
   }
   check(argc == 9 || arg + 1 < argc);
   c.validate();
+  bool segmented = flags.count("--grid-save") || flags.count("--grid-resume") ||
+                   flags.count("--eval-bank");
+  if (segmented) {
+    check(c.side == 4 && c.gen == "rnn" && c.reader == "independent" &&
+          c.shared && c.reinstruct && c.maxTime > 0 && c.maxMessage == 16 &&
+          c.seed < (1<<21) && d.bank >= 0 && d.bank < 2048);
+    check(!flags.count("--grid-resume") || !d.resume.empty());
+    check(!flags.count("--grid-save") || (!d.save.empty() && !ifstream(d.save)));
+  }
   if (c.side == 4) check(!direct && !exchange && !d.histogram && !d.swapAll && !d.swapSame);
   if (d.directions) check(d.replaySame || d.replayAll);
   if (d.peers || d.replayAll || d.replaySame)
@@ -364,7 +412,7 @@ int main(int argc, char **argv) try {
     vector<int> points;
     for (int i = arg + 1; i < argc; i++) {
       int t = number(argv[i]);
-      check(t > (points.empty() ? 0 : points.back()) && t <= (c.side == 4 ? 40000 : 10000));
+      check(t > (points.empty() ? 0 : points.back()) && t <= (segmented ? 1000000 : c.side == 4 ? 40000 : 10000));
       points.push_back(t);
     }
     check(c.requireStartRounds <= points.back());

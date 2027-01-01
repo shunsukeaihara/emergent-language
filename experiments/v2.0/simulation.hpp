@@ -13,6 +13,11 @@ vector<Trial> schedule(Config c, int round) {
     int period = c.n - 1;
     uint64_t seed = uint64_t(c.seed) << 32;
     // Keep the original prefix. At 40k rounds pairing occupies [20000,40000).
+    if (round >= 40000) {
+      // Start a disjoint schedule block every 40k rounds, on a 32-round boundary.
+      seed += 1000000000ULL + 200000ULL*(round/40000);
+      round %= 40000;
+    }
     Engine order(seed + round + (round >= 10000 ? 100000 : 0));
     Engine pairing(seed + 20000 + round / period);
     array<int,16> tasks, shifts;
@@ -184,7 +189,8 @@ struct Simulation {
     for (int i = 0; i < c.n; i++)
       agents.emplace_back(c, init);
   }
-  uint64_t key(int k) const { return (uint64_t(c.seed) << 32) + k * 1000000; }
+  uint64_t evaluationBank = 0;
+  uint64_t key(int k) const { return evaluationBank + (uint64_t(c.seed) << 32) + k * 1000000; }
   // Reserve four streams per trial. Trial indices are fixed by the schedule,
   // never by the number of symbols, actions or turns in earlier dialogues.
   Random fresh(int purpose, long index) const {

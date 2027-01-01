@@ -1,5 +1,6 @@
 """Matched learning curves and predeclared stability checks, without training."""
 import csv
+from collections import Counter
 from math import sqrt
 from statistics import mean, stdev
 from readings import ROOT, LONG_POINTS, collect, require, write
@@ -43,10 +44,22 @@ def contrast(name, values):
               [sum((x>0)-(x<0)==sign for x in values) for sign in (1,0,-1)])
 
 
+def speech(seed,limit):
+    stage = 'long'
+    counts = [Counter() for _ in range(3)]
+    for line in (ROOT/f'raw/{stage}/{seed}_4_{limit}.txt').read_text().splitlines():
+        if line.startswith('word '):
+            _,i,x,g,w,n = line.split()
+            counts[int(i)][w] += int(n)
+    for i,c in enumerate(counts):
+        require(c.total()==2400,(seed,limit,i))
+        top = c.most_common(3)
+        yield dict(seed=seed,limit=limit,speaker=i,n=c.total(),silent=c['.'],unfinished=c['!'],
+                   top3=' '.join(f'{w}={n}' for w,n in top))
+
+
 def main():
     tables = collect('long')
-    for name,rows in collect('tight').items():
-        tables[name].extend(rows)
     for name in ('training','runs'):
         check_prefix(name,tables[name])
     rates = {}
@@ -56,7 +69,7 @@ def main():
     tables['stability'] = []
     for (seed,limit),curve in sorted(rates.items()):
         tables['stability'].append(dict(seed=seed,limit=limit,**classify(curve)))
-    for limit in (10,64,128):
+    for limit in (64,128):
         rows = [r for r in tables['stability'] if r['limit']==limit]
         contrast(f'gain {limit}',[r['gain'] for r in rows])
         print(limit,'stable including high',sum(r['result'] in ('stable','high') for r in rows),
@@ -66,13 +79,18 @@ def main():
             if vs:
                 print(step,round(mean(vs),3),round(stdev(vs),3) if len(vs)>1 else None)
     tables['paired'] = []
-    for lo,hi in [(64,128),(10,64)]:
+    for lo,hi in [(64,128)]:
         pairs = [s for s in range(1200,1208) if (s,lo) in rates and (s,hi) in rates]
         for t in LONG_POINTS[8:]:
             ds = [rates[s,hi][t]-rates[s,lo][t] for s in pairs]
             tables['paired'].extend(dict(seed=s,low=lo,high=hi,rounds=t,delta=d) for s,d in zip(pairs,ds))
             if t in (10000,40000):
                 contrast(f'{hi}-{lo} at {t}',ds)
+    high = [(r['seed'],r['limit']) for r in tables['stability'] if r['result']=='high']
+    tables['speech'] = [row for seed,limit in high for row in speech(seed,limit)]
+    for name in ('directions','probes'):
+        tables[name] = [{k:v for k,v in row.items() if not k.startswith(('length_','all_'))}
+                        for row in tables[name]]
     for name,rows in tables.items():
         if rows:
             write(ROOT/f'long_{name}.csv',rows)

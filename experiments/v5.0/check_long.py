@@ -18,7 +18,7 @@ for limit in (10,64,128):
                 for line in result.stdout.splitlines()]
     assert sample('build/prior')==sample(exe)
 print('All time budgets, regressions and round limits OK')
-for stage in ('long','tight'):
+for stage in ('long',):
     if (Path('raw')/stage).exists():
         continue
     Path('build',stage+'-version').write_bytes(check_output(

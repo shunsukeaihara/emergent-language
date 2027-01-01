@@ -147,12 +147,12 @@ def read_run(path,seed,side,limit,points=POINTS,replay=True):
 
 
 def collect(stage):
-    long_run = stage in ('long','tight')
+    long_run = stage == 'long'
     points = LONG_POINTS if long_run else POINTS
     reference = ROOT/'build'/f'{stage}-version' if long_run else None
     root = ROOT/'raw'/stage
     revision = check_version(root, 'partners.hpp', reference=reference)
-    limits = [10] if stage == 'tight' else [64,128]
+    limits = [64,128]
     plan = list(product(range(1200,1208),[4],limits) if long_run else product(*STAGES[stage]))
     allowed = {f'{s}_{side}_{limit}.{ext}' for s,side,limit in plan for ext in ('txt','status','err')}
     require(all(p.name in allowed|{'version','environment'} for p in root.iterdir()),root)
@@ -166,7 +166,7 @@ def collect(stage):
             if code or err:
                 reason=f'exit {code} {err}'.strip()
             else:
-                *parts,cpu = read_run(file,seed,side,limit,points,replay=stage!='tight')
+                *parts,cpu = read_run(file,seed,side,limit,points)
                 for name,rows in zip(('training','runs','directions','probes'),parts,strict=True):
                     tables[name].extend(rows)
                 reason='complete'

@@ -17,8 +17,8 @@ with (root/'long_runs.csv').open() as file:
 
 plt.rcParams.update({'font.family':'Noto Sans CJK JP','font.size':12,'text.color':'#182c3c',
                      'axes.labelcolor':'#182c3c','xtick.color':'#475969','ytick.color':'#475969'})
-fig, axes = plt.subplots(1,3,figsize=(15,5),sharey=True,layout='constrained')
-for ax,limit,color in zip(axes,(10,64,128),('#5c4986','#006b79','#a34020')):
+fig, axes = plt.subplots(1,2,figsize=(12,5),sharey=True,layout='constrained')
+for ax,limit,color in zip(axes,(64,128),('#006b79','#a34020')):
     runs = [c for (t,_),c in curves.items() if t==limit]
     steps = sorted(runs[0])
     ax.set_title(f'対話の時間上限  {limit}    （{len(runs)} 集団）',loc='left',color=color,pad=14)

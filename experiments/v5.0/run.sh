@@ -8,8 +8,7 @@ sides=(2 4)
 extra=()
 replay=(--directions --replay-all --replay-same)
 case $1 in
-    long|tight) seeds=({1200..1207}); limits=(64 128); sides=(4)
-          if [[ $1 == tight ]]; then limits=(10); replay=(); parallel=3; fi
+    long) seeds=({1200..1207}); limits=(64 128); sides=(4)
           extra=(15000 20000 25000 30000 35000 40000) ;;
     pilot) seeds=(1199) ;;
     explore) python3 summary.py pilot --require-pass; seeds=({1200..1207}) ;;
@@ -22,7 +21,7 @@ dir=raw/$1
 mkdir -p raw
 mkdir "$dir"
 sha256sum "$exe" ../v2.0/{Makefile,*.hpp,*.cpp} ../v1.0/{model,rnn}.hpp run.sh >"$dir/version"
-if [[ $1 == long || $1 == tight ]]; then cmp "build/$1-version" "$dir/version"; fi
+if [[ $1 == long ]]; then cmp "build/$1-version" "$dir/version"; fi
 if [[ $1 == explore || $1 == verify ]]; then cmp raw/pilot/version "$dir/version"; fi
 { git rev-parse HEAD; uname -smr; g++ --version; python3 --version; LC_ALL=C lscpu | grep 'Model name'; } >"$dir/environment"
 run_one() {
