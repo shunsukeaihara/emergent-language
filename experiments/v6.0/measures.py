@@ -63,3 +63,89 @@ def observations(data, conditional=False):
         for key, v in l.items():
             stops[key].append(distribution(v))
     return words, stops, hits
+
+
+agents = range(3)
+pairs = list(combinations(agents, 2))
+directions = [(i, j) for i in agents for j in agents if i != j]
+
+
+def avg(xs):
+    xs = list(xs)
+    return mean(xs) if xs else None
+
+
+def metrics(data, conditional=False):
+    words, stops, hits = observations(data, conditional)
+    result = {}
+    listener = {}
+    for x, m in {(x, m) for j, x, m in stops}:
+        if all(len(stops[j, x, m]) >= 2 for j in agents):
+            p = [average(stops[j, x, m]) for j in agents]
+            listener[x, m] = mean(dot(p[i], p[j]) for i, j in pairs)
+    result["L"] = avg(listener.values())
+    result["common"] = len(listener)
+    result["total_keys"] = len({(x, m) for j, x, m in stops})
+    result["coverage"] = mean(
+        (x, m) in listener
+        for (_, _, start, g, _), (turns, *_) in data.items()
+        if start != g
+        for x, m, *_ in turns
+        if m
+    )
+    for near in (False, True):
+        buckets = defaultdict(list)
+        for x in range(16):
+            goals = [g for g in range(16) if g != x and (not near or dist(x, g) == 1)]
+            p = {}
+
+            def record(name, key, v):
+                if v is not None:
+                    buckets[name].append(v)
+                    buckets[name + str(key)].append(v)
+
+            for i in agents:
+                contrasts = []
+                for g in goals:
+                    js = [j for j in agents if i != j]
+                    rows = [words[i, j, x, g] for j in js]
+                    for j, r in zip(js, rows):
+                        if len(r) >= 2:
+                            record("partner", 10 * i + j, within(r))
+                    if min(map(len, rows)) < 2:
+                        continue
+                    a, b = map(average, rows)
+                    p[i, g] = average([a, b])
+                    c = (within(rows[0]) + within(rows[1]) + 2 * dot(a, b)) / 4
+                    record("C", i, c)
+                    contrasts.append(c)
+                if len(contrasts) == len(goals):
+                    record(
+                        "D",
+                        i,
+                        mean(contrasts)
+                        - mean(
+                            dot(p[i, g], p[i, h]) for g, h in combinations(goals, 2)
+                        ),
+                    )
+            for i, j in pairs:
+                common = [g for g in goals if (i, g) in p and (j, g) in p]
+                for g in common:
+                    record("P", 10 * i + j, dot(p[i, g], p[j, g]))
+                for g, h in product(common, repeat=2):
+                    if g != h:
+                        record("other", 10 * i + j, dot(p[i, g], p[j, h]))
+            for g in goals:
+                q = {
+                    (i, j): average(hits[i, j, x, g])
+                    for i, j in directions
+                    if hits[i, j, x, g]
+                }
+                for u, v in combinations(q, 2):
+                    if u[0] != v[0] and u[1] != v[1]:
+                        buckets["J"].append(dot(q[u], q[v]))
+        for k, v in buckets.items():
+            name = ("near_" if near else "all_") + k
+            result[name] = mean(v)
+            result[name + "_n"] = len(v)
+    return result, listener
