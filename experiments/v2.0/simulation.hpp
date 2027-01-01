@@ -170,6 +170,8 @@ struct TaskCounts {
 struct Simulation {
   Config c;
   vector<Model> agents;
+  // key() reads the bank when constructing the five streams below.
+  uint64_t evaluationBank = 0;
   Random dialogue, solo, common, other, self;
   long total = 0, soloTime = 0, observations[MaxAgents]{}, choices[MaxAgents]{}, wins = 0,
        trials = 0;
@@ -189,7 +191,6 @@ struct Simulation {
     for (int i = 0; i < c.n; i++)
       agents.emplace_back(c, init);
   }
-  uint64_t evaluationBank = 0;
   uint64_t key(int k) const { return evaluationBank + (uint64_t(c.seed) << 32) + k * 1000000; }
   // Reserve four streams per trial. Trial indices are fixed by the schedule,
   // never by the number of symbols, actions or turns in earlier dialogues.

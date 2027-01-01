@@ -235,6 +235,12 @@ void tests() {
             s.solo.actions.state == control.solo.actions.state);
       c.shared = 0;
       Simulation split(c);
+      check(split.evaluationBank == 0 &&
+            split.dialogue.symbols.state == split.key(1) &&
+            split.solo.symbols.state == split.key(2) &&
+            split.common.symbols.state == split.key(3) &&
+            split.other.symbols.state == split.key(4) &&
+            split.self.symbols.state == split.key(5));
       check(split.speak(0, 1, 3, split.common, nullptr) == msg);
       gradients(split.agents[0]);
       cout << gen << " " << readers[k] << " " << c.transform << " OK" << endl;
