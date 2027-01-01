@@ -1,0 +1,17 @@
+seed,first_0,task_0,above_0,drop_0,symbols_0,joint_0,efficient_0,first_3000,task_3000,above_3000,drop_3000,symbols_3000,joint_3000,efficient_3000,difference,improved
+600,1361,False,False,False,False,False,False,768,False,False,False,False,False,False,-593,False
+601,1538,False,False,False,False,False,False,1124,False,False,False,False,False,False,-414,False
+602,1109,False,False,False,False,False,False,1021,False,False,False,False,False,False,-88,False
+603,1830,False,False,True,False,False,False,1058,False,False,False,False,False,False,-772,False
+604,1201,False,False,False,False,False,False,982,False,False,False,False,False,False,-219,False
+605,1373,False,False,False,False,False,False,1218,False,False,False,False,False,False,-155,False
+606,1301,False,False,False,False,False,False,551,False,False,False,False,False,False,-750,False
+607,1339,False,False,False,False,False,False,1313,False,False,False,False,False,False,-26,False
+608,1486,False,False,False,False,False,False,1216,False,False,False,False,False,False,-270,False
+609,2163,False,False,True,False,False,False,1458,False,False,False,False,False,False,-705,False
+610,1463,False,False,True,False,False,False,1845,False,False,True,False,False,False,382,True
+611,1321,False,False,False,False,False,False,943,False,False,True,False,False,False,-378,False
+612,1577,False,False,True,False,False,False,862,False,False,False,False,False,False,-715,False
+613,1751,False,False,True,False,False,False,1633,False,False,False,False,False,False,-118,False
+614,1063,False,False,False,False,False,False,720,False,False,False,False,False,False,-343,False
+615,1452,False,False,True,False,False,False,961,False,False,False,False,False,False,-491,False
