@@ -288,7 +288,9 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
   if (!d.save.empty()) saveGrid(train,round,d.save);
   cout << "end curve " << cpu() << endl;
 }
+#include "association.hpp"
 int main(int argc, char **argv) try {
+  if (argc > 1 && string(argv[1]) == "association") return assoc::main6(argc,argv);
   if (argc == 2 && string(argv[1]) == "test") {
     tests();
     return 0;
