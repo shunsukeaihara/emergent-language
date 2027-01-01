@@ -33,7 +33,15 @@ if (ROOT/'raw/pilot').exists():
     tables=collect('pilot')
     summary,contrasts=summaries(tables)
     assert len(summary)==18 and all(r['n']==1 for r in contrasts)
-    assert [r['all_pass'] for r in summary if r['rounds']==10000] in ([0,0],[0,1],[1,0],[1,1])
+    for n in (2,9):
+        directions = [r for r in tables['directions'] if r['size']==n]
+        assert len(directions)==n*(n-1)
+        passed = sum(10*r['last']>=9*r['n'] for r in directions)
+        final = next(r for r in summary if r['rounds']==10000 and r['size']==n)
+        assert final['all_pass']==(passed==len(directions))
+        assert final['direction_rate']==passed/len(directions)
+        assert final['last']==sum(r['last'] for r in directions)/(1920*n)
+        assert (final['other_listener'] is None)==(n==2)
     lines=(ROOT/'raw/pilot/799_2.txt').read_text().splitlines()
     with TemporaryDirectory() as folder:
         test=Path(folder)/'record'

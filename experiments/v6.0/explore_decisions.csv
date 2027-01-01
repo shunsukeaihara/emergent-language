@@ -1,0 +1,9 @@
+seed,last_2,task_2,content_2,joint_2,efficient_2,last_3,task_3,content_3,joint_3,efficient_3,last_5,task_5,content_5,joint_5,efficient_5,last_9,task_9,content_9,joint_9,efficient_9,difference,increase,decrease
+800,3195,False,False,False,False,5756,True,False,False,False,9582,True,False,False,False,17274,True,False,False,False,0.16762152777777778,True,False
+801,3837,True,False,False,False,5757,True,False,False,False,9389,True,False,False,False,17053,True,False,False,False,-0.012355324074074074,False,False
+802,3678,True,False,False,False,5588,True,False,False,False,8808,True,False,False,False,16576,True,False,False,False,0.0014467592592592592,False,False
+803,3839,True,False,False,False,5757,True,False,False,False,9421,True,False,False,False,17081,True,False,False,False,-0.011255787037037036,False,False
+804,3348,False,False,False,False,5063,False,False,False,False,8581,False,False,False,False,16344,True,False,False,False,0.07395833333333333,True,False
+805,3516,True,False,False,False,5412,True,False,False,False,8907,True,False,False,False,16343,True,False,False,False,0.030150462962962962,False,False
+806,3352,False,False,False,False,5247,True,False,False,False,8623,False,False,False,False,17269,True,False,False,False,0.12644675925925927,True,False
+807,3671,True,False,False,False,5342,True,False,False,False,9096,True,False,False,False,16501,True,False,False,False,-0.0010706018518518519,False,False

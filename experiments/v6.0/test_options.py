@@ -39,6 +39,6 @@ for n in (2,3,5,9):
             assert sample(n,BASE+[flag]) == [v for v in rows
                 if not v.startswith(('peers ','replay ')) or v.startswith(tag)]
         extra = sample(n,BASE+['--eval-initial'])
-        assert extra[extra.index('end curve')-len(rows)+4:] == [
-            v for v in rows if not v.startswith(('peers ','replay '))]
+        first_update = next(i for i,r in enumerate(extra) if r.startswith('point 1 '))
+        assert extra[first_update:] == [v for v in rows if not v.startswith(('peers ','replay '))]
 print('Population sizes, contact and evaluation denominators, independent diagnostics OK')
