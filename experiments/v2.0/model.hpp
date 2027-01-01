@@ -155,8 +155,8 @@ struct Model {
   }
   int act(int x, Z z, Random &r, V &score, int &writes,
           long remaining = numeric_limits<long>::max(),
-          ostream *trace = nullptr) {
-    Z h = env(x);
+          ostream *trace = nullptr, int fixedObservation = -1) {
+    Z h = env(fixedObservation < 0 ? x : fixedObservation);
     while (true) {
       int a = choose(probs(preference(h, z)), r.actions, score);
       if (a == 4)
@@ -167,7 +167,7 @@ struct Model {
         return -1; // Chosen but never executed.
       x = grounded::change(x, a);
       writes++;
-      h = linear<4>(Q, h, Q + 40) + linear<4>(Q + 16, bits(x), -1);
+      h = linear<4>(Q, h, Q + 40) + linear<4>(Q + 16, bits(fixedObservation < 0 ? x : fixedObservation), -1);
       for (int i = 0; i < 4; i++)
         h[i] = h[i] + w[Q + 24 + 4 * i + a];
       h = activate(h);
