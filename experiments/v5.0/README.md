@@ -41,7 +41,7 @@ experiments/v2.0/build/experiment rnn independent none 1 3 1 0 1199 \
 
 ## 終了時の引き継ぎ
 
-実験 5 の結果、考察、限界、未判定事項をこの README に残す。続いて次の実験計画と開始手順を同じ `experiment-5` ブランチでまとめる。[共通方針](../../AGENTS.md) に沿って push とリモートでのマージを行い、`main` への反映を確認して引き継ぐ。次の実験用のブランチは作成しない。
+実験 5 の結果、考察、限界、未判定事項をこの README に残す。次の実験は未定。結果と未解決点をユーザーと議論し、合意してから計画と開始手順をまとめる。引き継ぎは[共通方針](../../AGENTS.md) に従う。
 
 ## 問いと事前の仮説
 
@@ -309,4 +309,4 @@ bash record_trace.sh
 python3 dialogue.py
 ```
 
-[延長の集計](long_summary.py)・[図](plot_long.py)・[精度追跡](precision.sh)・[判定](precision.py)・[記録復元](record_trace.sh)・[対話集計](dialogue.py)。次の計画は[高精度で安定した時点で、環境の広さと記号利用を比べる](../next/README.md)を参照。
+[延長の集計](long_summary.py)・[図](plot_long.py)・[精度追跡](precision.sh)・[判定](precision.py)・[記録復元](record_trace.sh)・[対話集計](dialogue.py)。
