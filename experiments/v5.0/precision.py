@@ -24,11 +24,11 @@ def outcome(rows):
     return 'continue'
 
 
-def read(path,step,holdout=False):
+def read(path,step,holdout=False,reader="independent",seed=1199,limit=64):
     lines = path.read_text().splitlines()
     bank = 2047 if holdout else step//5000
-    config = ('config rnn independent none 1 3 1 0 1199 --side 4 --max-message 16 '
-              '--max-time 64 --counts --balanced-partners --streams trial --reinstruct 1 '
+    config = (f'config rnn {reader} none 1 3 1 0 {seed} --side 4 --max-message 16 '
+              f'--max-time {limit} --counts --balanced-partners --streams trial --reinstruct 1 '
               f'--eval-bank {bank}')
     start = step if holdout else step-5000
     if start:
@@ -61,18 +61,29 @@ def read(path,step,holdout=False):
                 cpu_s=int(lines[-1].split()[-1])/1e9)
 
 
-if __name__=='__main__':
-    root = Path(__file__).resolve().parent
-    folder = root/'raw/precision'
+def summarize(folder,reader,seed,limit):
     rows = []
     for i,path in enumerate(sorted(folder.glob('[0-9]*.txt'),key=lambda p:int(p.stem)),1):
         require(int(path.stem)==i*5000 and outcome(rows)=='continue',path)
-        rows.append(read(path,i*5000))
+        rows.append(read(path,i*5000,False,reader,seed,limit))
     result = outcome(rows)
     if (folder/'holdout.txt').exists():
         require(result=='reached','premature holdout')
-        rows.append(read(folder/'holdout.txt',len(rows)*5000,True))
+        rows.append(read(folder/'holdout.txt',len(rows)*5000,True,reader,seed,limit))
         result = 'confirmed' if rows[-1]['worst']>=90 else 'unconfirmed'
+    return rows,result
+
+
+if __name__=='__main__':
+    root = Path(__file__).resolve().parent
+    if len(sys.argv)==1:
+        rows,result = summarize(root/'raw/precision','independent',1199,64)
+        output = root/'precision_runs.csv'
+    else:
+        reader,seed,limit = sys.argv[1:]
+        folder = root/'raw/readers'/f'{reader}-{seed}-{limit}'
+        rows,result = summarize(folder,reader,int(seed),int(limit))
+        output = folder/'runs.csv'
     if rows:
-        write(root/'precision_runs.csv',rows)
+        write(output,rows)
     print(len(rows)*5000,result)

@@ -27,6 +27,17 @@ with TemporaryDirectory() as tmp:
     sample('--grid-resume resumed --curve 5',False)
     sample('--grid-save full --curve 7',False)
     sample('--eval-bank 2048 --curve 1',False)
+    independent = base
+    base = base.replace('independent', 'map')
+    sample('--grid-resume full --curve 6',False)
+    mapped = sample('--grid-save map-full --curve 6')
+    sample('--grid-save part --eval-bank 1 --curve 2')
+    assert sample('--grid-resume part --grid-save map-resumed --curve 6')==mapped
+    assert (root/'map-full').read_bytes()==(root/'map-resumed').read_bytes()
+    assert mapped!=full
+    assert sample('--grid-resume map-full --eval-bank 2 --curve 6')!=mapped
+    base = independent
+    sample('--grid-resume map-full --curve 6',False)
     (root/'bad').write_text('grid1 1199 128\n6\n')
     sample('--grid-resume bad --curve 6',False)
     for step in (9999,39999):

@@ -115,7 +115,9 @@ void reportEval(const Simulation &frozen, const char *tag, bool histogram) {
 // Trial streams and the schedule depend only on the absolute round.
 // Gradients have no momentum. Segment counters restart after a resume.
 string checkpointHeader(const Config &c) {
-  return "grid1 " + to_string(c.seed) + " " + to_string(c.maxTime);
+  // grid1 was only emitted for the independent reader. Preserve those files.
+  return string(c.reader == "independent" ? "grid1 " : "grid2 " + c.reader + " ") +
+         to_string(c.seed) + " " + to_string(c.maxTime);
 }
 int restore(Simulation &s, const string &path) {
   ifstream in(path);
@@ -390,7 +392,8 @@ int main(int argc, char **argv) try {
   bool segmented = flags.count("--grid-save") || flags.count("--grid-resume") ||
                    flags.count("--eval-bank");
   if (segmented) {
-    check(c.side == 4 && c.gen == "rnn" && c.reader == "independent" &&
+    check(c.side == 4 && c.gen == "rnn" &&
+          (c.reader == "independent" || c.reader == "map") &&
           c.shared && c.reinstruct && c.maxTime > 0 && c.maxMessage == 16 &&
           c.seed < (1<<21) && d.bank >= 0 && d.bank < 2048);
     check(!flags.count("--grid-resume") || !d.resume.empty());
