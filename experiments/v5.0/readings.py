@@ -13,6 +13,7 @@ from vocabulary import alignment
 from provenance import check_version
 
 POINTS = (0,35,100,300,1000,3000,5000,7000,10000)
+LONG_POINTS = POINTS + (15000,20000,25000,30000,35000,40000)
 STAGES = {'pilot': ([1199],[2,4],[10,64]), 'explore': (range(1200,1208),[2,4],[10,64]),
           'verify': (range(1100,1116),[2,4],[10])}
 COLUMNS = FIELDS + ['message_cuts','dialogue_cuts']
@@ -145,9 +146,13 @@ def read_run(path,seed,side,limit,points=POINTS):
 
 
 def collect(stage):
+    long_run = stage in ('long','tight')
+    points = LONG_POINTS if long_run else POINTS
+    reference = ROOT/'build'/f'{stage}-version' if long_run else None
     root = ROOT/'raw'/stage
-    revision = check_version(root, 'partners.hpp')
-    plan = list(product(*STAGES[stage]))
+    revision = check_version(root, 'partners.hpp', reference=reference)
+    limits = [10] if stage == 'tight' else [64,128]
+    plan = list(product(range(1200,1208),[4],limits) if long_run else product(*STAGES[stage]))
     allowed = {f'{s}_{side}_{limit}.{ext}' for s,side,limit in plan for ext in ('txt','status','err')}
     require(all(p.name in allowed|{'version','environment'} for p in root.iterdir()),root)
     tables = dict(completion=[],training=[],runs=[],directions=[],probes=[])
@@ -160,7 +165,7 @@ def collect(stage):
             if code or err:
                 reason=f'exit {code} {err}'.strip()
             else:
-                *parts,cpu = read_run(file,seed,side,limit)
+                *parts,cpu = read_run(file,seed,side,limit,points)
                 for name,rows in zip(('training','runs','directions','probes'),parts,strict=True):
                     tables[name].extend(rows)
                 reason='complete'

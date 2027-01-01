@@ -40,3 +40,11 @@ with TemporaryDirectory() as temp:
             continue
         raise AssertionError('Invalid run accepted')
 print('Thresholds, missing pairs, incorrect settings and incomplete output OK')
+
+from long_summary import classify
+
+for values,expected in [((90,91,92),'high'),((88,89,90),'stable'),((88,94,93),'rising'),
+                        ((95,94,90),'falling'),((90,94,91),'unclear')]:
+    curve = dict(zip((10000,30000,35000,40000),(0,*values)))
+    assert classify(curve)['result']==expected
+print('Long-run stability and progress boundaries OK')

@@ -8,9 +8,11 @@ ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 
 
-def check_version(stage, extra=None):
+def check_version(stage, extra=None, *, reference=None):
     version = (stage/'version').read_bytes()
-    if version != (stage.parent/'pilot/version').read_bytes():
+    if reference is None:
+        reference = stage.parent/'pilot/version'
+    if version != reference.read_bytes():
         raise ValueError('Different pilot and study builds')
     revision = (stage/'environment').read_text().splitlines()[0]
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
