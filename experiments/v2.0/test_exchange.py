@@ -45,6 +45,28 @@ def check_probe():
         assert run(args + ['--exchange-final', *flags, '--curve', '1'], capture_output=True).returncode
 
 
+def check_rates():
+    from exchange import TASKS, evaluate, overlap, rates
+    from itertools import product
+    # Listener 0 always stops. Listener 1 stops on word 1 and writes on 2.
+    stop = (0, 0, 0, 0, 1)
+    write = (1, 0, 0, 0, 0)
+    assert overlap((.2, .8), (.9, .1)) == .2 + .1
+    inputs = {(k,x,g,i): i+1 for k,(x,g),i in product(range(160), TASKS, range(2))}
+    responses = {(a,i): (stop,write) for a,i in product([1,2], range(2))}
+    responses[2,1] = write,stop
+    r = rates(evaluate(inputs, responses, 2))
+    assert r['valid'] == 3840 and r['different_rate'] == 1
+    assert r['swap'] == r['listener'] == r['swap_end'] == .5
+    assert r['goal_gap'] == 0 and r['own_cut'] == .5 and r['swap_cut'] == 0
+    inputs = {key: 1 for key in inputs}
+    inputs[0,0,1,0], inputs[0,0,2,1] = 0, -1
+    r = rates(evaluate(inputs, responses, 2))
+    assert r['swap'] == 1 and r['swap_different'] is None
+    assert r['silent_input'] == r['cut_input'] == 2 and r['valid'] == 3836
+
+
 if __name__ == '__main__':
     check_probe()
-    print('First messages, all listeners, checkpoints and option checks OK')
+    check_rates()
+    print('Swaps, listener changes, control and missing inputs OK')
