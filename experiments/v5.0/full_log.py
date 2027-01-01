@@ -79,7 +79,7 @@ def dialogue(tokens, side, start, goal, limit, max_message, turns=None):
             reason,cost,count,' ｜ '.join(transcript),' '.join(tokens)]
 
 
-def export(source, output, peer=None):
+def export(source, output, peer=None, own=None):
     check(source.resolve()!=output.resolve(),output)
     actual, expected = defaultdict(Counter), {}
     seen = set()
@@ -113,10 +113,11 @@ def export(source, output, peer=None):
                     check(mode in (0,1) and 0<=i<3 and j==(i+1+k%2)%3 and
                           0<=k<repeats and 0<=x<side**2 and 0<=g<side**2 and key not in seen,key)
                     seen.add(key)
-                    turns = [] if peer is not None and mode==0 and x!=g else None
+                    record = own if mode else peer
+                    turns = [] if record is not None and x!=g else None
                     values = dialogue(fields[7:],side,x,g,limit,maximum,turns)
                     if turns is not None:
-                        peer(i,j,k,x,g,turns,values)
+                        record(i,i if mode else j,k,x,g,turns,values)
                     writer.writerow([seed,side,limit,rounds,bank,k,'自己' if mode else '他者',
                                      i,i if mode else j,int(x==g),*values])
                     v = actual[int(x==g),mode,i,j]

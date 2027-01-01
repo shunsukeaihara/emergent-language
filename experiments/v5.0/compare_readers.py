@@ -71,7 +71,7 @@ class Trial:
         return f'{self.i}-{self.j}_{self.x:02}-{self.g:02}_{self.k}'
 
 
-def load(folder, reader, seed, limit=128):
+def load(folder, reader, seed, limit=128, own=None):
     rows, status = summarize(folder, reader, seed, limit)
     check(status in ('confirmed','unconfirmed','plateau','unstable'), (folder,status))
     step, bank = rows[-1]['rounds'], rows[-1]['bank']
@@ -88,9 +88,16 @@ def load(folder, reader, seed, limit=128):
     trials = []
     with TemporaryDirectory() as tmp:
         dest = Path(tmp)/'check.csv'
-        export(source, dest, lambda *args: trials.append(Trial(*args)))
+        # The ordinary self evaluation is already in the file. Keep it separate
+        # from the prespecified peer sample and exclude the auxiliary replay.
+        def record_self(*args):
+            own.append(Trial(*args))
+        export(source, dest, lambda *args: trials.append(Trial(*args)),
+               record_self if own is not None and status=='confirmed' else None)
         check(dest.read_bytes() == (folder/f'{seed}.csv').read_bytes(), source)
     check(len(trials) == 7200 and sum(r.hit for r in trials) == round(rows[-1]['success']*72), source)
+    if own is not None and status=='confirmed':
+        check(len(own)==7200 and all(t.i==t.j for t in own),source)
     return rows, status, trials
 
 
@@ -301,17 +308,22 @@ def collect():
     runs, totals, speakers, pairs, words = [], [], [], [], []
     for seed,reader in product((1201,1202), ('independent','map')):
         folder = ROOT/'raw/readers'/f'{reader}-{seed}-128'
-        rows, status, trials = load(folder,reader,seed)
+        own = []
+        rows, status, trials = load(folder,reader,seed,own=own)
         cfg = dict(seed=seed,reader=reader)
         runs.extend(dict(**cfg,**r) for r in rows)
         cfg.update(rounds=rows[-1]['rounds'],bank=rows[-1]['bank'],status=status)
-        summary, vocab = describe(trials,folder)
-        totals.append(dict(**cfg,**summary))
-        words.extend(dict(**cfg,**v) for v in vocab)
+        for mode, group, dest in (('peer',trials,folder),('self',own,folder/'self')):
+            if not group:
+                continue
+            dest.mkdir(exist_ok=True)
+            summary, vocab = describe(group,dest)
+            totals.append(dict(**cfg,mode=mode,**summary))
+            words.extend(dict(**cfg,mode=mode,**v) for v in vocab)
+            print(cfg,mode,summary)
         people, comparison = agreement(trials,folder)
         speakers.extend(dict(**cfg,**p) for p in people)
         pairs.extend(dict(**cfg,**p) for p in comparison)
-        print(cfg,summary)
     for name,table in [('runs',runs),('totals',totals),('speakers',speakers),
                        ('pairs',pairs),('words',words)]:
         write(ROOT/f'reader_{name}.csv',table)
