@@ -27,5 +27,6 @@
 
 - [実験 1　発話と行動で RNN を共有する](experiments/v1.0/README.md)
 - [実験 2　発話の生成と理解に同じ意図の表現を使う](experiments/v2.0/README.md)
+- [実験 3　発話の内容が課題達成にどれだけ寄与するか](experiments/v3.0/README.md)
 
 [実験一覧](docs/HISTORY.md) ・ [実験の進め方](AGENTS.md)
