@@ -7,6 +7,7 @@ paired branch, not part of the ordinary evaluation. Coordinates start at (1,1).
 import argparse
 import csv
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -16,7 +17,17 @@ def check(condition, context):
         raise ValueError(context)
 
 
-def dialogue(tokens, side, start, goal, limit, max_message):
+@dataclass(frozen=True)
+class Turn:
+    x: int
+    word: str
+    ops: str
+    y: int
+    path: tuple
+    full: bool
+
+
+def dialogue(tokens, side, start, goal, limit, max_message, turns=None):
     """Follow the simulator's choices. The excess choice is logged but not executed."""
     def pos(cell):
         return f'({cell//side+1},{cell%side+1})'
@@ -42,7 +53,7 @@ def dialogue(tokens, side, start, goal, limit, max_message):
         check(0<len(word)<=max_message and set(word)<=set('ab'),tokens)
         count += 1
         cost += len(word)
-        moves = []
+        before, moves, path = current, [], []
         for idx,action in enumerate(actions):
             a = int(action)
             arrow = '↑↓←→'[a]
@@ -56,7 +67,11 @@ def dialogue(tokens, side, start, goal, limit, max_message):
             new = min(side-1,max(0,value + (1 if a%2 else -1)))
             current += (new-value)*stride
             cost += 1
+            path.append(current)
             moves.append(arrow+pos(current))
+        if turns is not None:
+            ops = ''.join('↑↓←→'[int(a)] for a in actions[:len(path)])
+            turns.append(Turn(before, word, ops, current, tuple(path), reason is None))
         transcript.append(word+' '+(''.join(moves) if moves else '操作なし'))
     check(reason is not None and cost<=limit,tokens)
     success = tokens[-1]=='.' and current==goal
@@ -64,7 +79,7 @@ def dialogue(tokens, side, start, goal, limit, max_message):
             reason,cost,count,' ｜ '.join(transcript),' '.join(tokens)]
 
 
-def export(source, output):
+def export(source, output, peer=None):
     check(source.resolve()!=output.resolve(),output)
     actual, expected = defaultdict(Counter), {}
     seen = set()
@@ -98,7 +113,10 @@ def export(source, output):
                     check(mode in (0,1) and 0<=i<3 and j==(i+1+k%2)%3 and
                           0<=k<repeats and 0<=x<side**2 and 0<=g<side**2 and key not in seen,key)
                     seen.add(key)
-                    values = dialogue(fields[7:],side,x,g,limit,maximum)
+                    turns = [] if peer is not None and mode==0 and x!=g else None
+                    values = dialogue(fields[7:],side,x,g,limit,maximum,turns)
+                    if turns is not None:
+                        peer(i,j,k,x,g,turns,values)
                     writer.writerow([seed,side,limit,rounds,bank,k,'自己' if mode else '他者',
                                      i,i if mode else j,int(x==g),*values])
                     v = actual[int(x==g),mode,i,j]
