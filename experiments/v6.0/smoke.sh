@@ -17,3 +17,5 @@ bash run.sh smoke 4 32 32 1 1 replay
 cmp <(gzip -dc "$ROOT/4/32.trace.gz") <(gzip -dc "$ROOT/4/replay.trace.gz")
 python3 audit.py smoke "$ROOT"
 python3 test_measures.py
+g++ -std=c++17 -O0 check.cpp -o build/check-round
+build/check-round
