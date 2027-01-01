@@ -30,5 +30,6 @@
 - [実験 3　発話の内容が課題達成にどれだけ寄与するか](experiments/v3.0/README.md)
 - [実験 4　一度の指示で目標を伝えられるか](experiments/v4.0/README.md)
 - [実験 5　環境を広げると、目標を伝える語彙がそろうか](experiments/v5.0/README.md)
+- [実験 6　行為と発話の連合から、共通の語彙と効率的な対話はどう生まれるか](experiments/v6.0/README.md)
 
 [実験一覧](docs/HISTORY.md) ・ [実験の進め方](AGENTS.md)
