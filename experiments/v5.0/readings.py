@@ -152,6 +152,8 @@ def collect(stage):
     reference = ROOT/'build'/f'{stage}-version' if long_run else None
     root = ROOT/'raw'/stage
     revision = check_version(root, 'partners.hpp', reference=reference)
+    # The recorded 40k study predates the switch to ordinary evaluations only.
+    replay = not long_run or revision == 'cfcb25b734b47305fe2c188c8161a1e5cd231c16'
     limits = [64,128]
     plan = list(product(range(1200,1208),[4],limits) if long_run else product(*STAGES[stage]))
     allowed = {f'{s}_{side}_{limit}.{ext}' for s,side,limit in plan for ext in ('txt','status','err')}
@@ -166,7 +168,7 @@ def collect(stage):
             if code or err:
                 reason=f'exit {code} {err}'.strip()
             else:
-                *parts,cpu = read_run(file,seed,side,limit,points)
+                *parts,cpu = read_run(file,seed,side,limit,points,replay=replay)
                 for name,rows in zip(('training','runs','directions','probes'),parts,strict=True):
                     tables[name].extend(rows)
                 reason='complete'

@@ -46,16 +46,14 @@ def contrast(name, values):
 
 def speech(seed,limit):
     stage = 'long'
-    counts = [Counter() for _ in range(3)]
+    positions = Counter()
     for line in (ROOT/f'raw/{stage}/{seed}_4_{limit}.txt').read_text().splitlines():
         if line.startswith('word '):
             _,i,x,g,w,n = line.split()
-            counts[int(i)][w] += int(n)
-    for i,c in enumerate(counts):
-        require(c.total()==2400,(seed,limit,i))
-        top = c.most_common(3)
-        yield dict(seed=seed,limit=limit,speaker=i,n=c.total(),silent=c['.'],unfinished=c['!'],
-                   top3=' '.join(f'{w}={n}' for w,n in top))
+            for axis,delta in [('column',int(g)%4-int(x)%4),('row',int(g)//4-int(x)//4)]:
+                positions[int(i),axis,(delta>0)-(delta<0),w] += int(n)
+    for (speaker,axis,sign,w),count in sorted(positions.items()):
+        yield dict(seed=seed,limit=limit,speaker=speaker,axis=axis,sign=sign,word=w,count=count)
 
 
 def main():
@@ -88,7 +86,8 @@ def main():
                 contrast(f'{hi}-{lo} at {t}',ds)
     high = [(r['seed'],r['limit']) for r in tables['stability'] if r['result']=='high']
     tables['speech'] = [row for seed,limit in high for row in speech(seed,limit)]
-    for name in ('directions','probes'):
+    tables.pop('probes')
+    for name in ('directions',):
         tables[name] = [{k:v for k,v in row.items() if not k.startswith(('length_','all_'))}
                         for row in tables[name]]
     for name,rows in tables.items():

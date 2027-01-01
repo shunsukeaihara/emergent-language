@@ -8,7 +8,7 @@ sides=(2 4)
 extra=()
 replay=(--directions --replay-all --replay-same)
 case $1 in
-    long) seeds=({1200..1207}); limits=(64 128); sides=(4)
+    long) replay=(); seeds=({1200..1207}); limits=(64 128); sides=(4)
           extra=(15000 20000 25000 30000 35000 40000) ;;
     pilot) seeds=(1199) ;;
     explore) python3 summary.py pilot --require-pass; seeds=({1200..1207}) ;;
