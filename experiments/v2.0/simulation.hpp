@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include <functional>
 using Message = Model::Message;
 struct Trial {
   int i, j, x, g;
@@ -60,6 +61,7 @@ struct Stats {
   Cuts cuts;
   long n = 0, first = 0, last = 0, fast = 0, time = 0, silent = 0, empty = 0,
        unchanged = 0, repeated = 0, lost = 0, turns = 0;
+  long utterances = 0, recovered = 0;
   void write(ostream &o) const {
     o << n << ' ' << first << ' ' << last << ' ' << fast << ' ' << time << ' '
       << silent << ' ' << empty << ' ' << unchanged << ' ' << repeated << ' '
@@ -224,12 +226,19 @@ struct Simulation {
     }
     update.add(cpu() - t, c.n);
   }
+  // Replay a branch on a copied stream, keeping its counters separate.
+  struct Replay {
+    Stats &stats;
+    function<void(int, Message &)> later;
+  };
   void branch(Trial trial, int own, Message msg, Z before, bool log,
-              ostream *trace = nullptr, Random *paired = nullptr) {
+              ostream *trace = nullptr, Random *paired = nullptr,
+              Replay *replay = nullptr) {
     auto [i, j, x, g] = trial;
     Random &r = paired ? *paired : (own ? self : other);
     Stats scratch;
-    Stats &s = paired ? scratch : stats[x == g][own][i][j];
+    Stats &s = replay ? replay->stats : (paired ? scratch : stats[x == g][own][i][j]);
+    long firstBefore = s.first;
     s.n++;
     s.silent += msg.size() == 1 && msg.back() == 2;
     long time = 0;
@@ -244,6 +253,12 @@ struct Simulation {
         else
           *trace << (msg.size() == 1 ? "." : ":");
       }
+      // An injected word may exceed the budget even if generation finished.
+      if (long(msg.size()) - 1 > c.remaining(time)) {
+        s.cuts.dialogue++;
+        s.time += c.maxTime;
+        return;
+      }
       time += msg.size() - 1;
       if (msg.back() != 2) {
         s.cuts.speech(c, msg);
@@ -252,6 +267,7 @@ struct Simulation {
       }
       if (msg.size() == 1)
         break;
+      s.utterances++;
       int w = 0;
       Z after;
       int y =
@@ -275,11 +291,14 @@ struct Simulation {
       x = y;
       prev = move(msg);
       msg = speak(i, x, g, r, nullptr, nullptr, time);
+      if (replay && msg.size() > 1 && msg.back() == 2)
+        replay->later(x, msg);
     }
     if (prev.empty())
       s.first += x == g;
     s.time += time;
     s.last += x == g;
+    s.recovered += x == g && firstBefore == s.first;
     s.fast += x == g && time <= 6;
   }
   Stats aggregate(int own) const {
@@ -295,7 +314,8 @@ struct Simulation {
     return a;
   }
   bool evaluate(int repeats = 160, bool log = true, bool early = true,
-                ostream *trace = nullptr) {
+                ostream *trace = nullptr,
+                function<void(int, Trial, const Message &)> beforeTrial = {}) {
     for (int k = 0; k < repeats; k++) {
       for (int x = 0; x < 4; x++)
         for (int g = 0; g < 4; g++)
@@ -303,6 +323,8 @@ struct Simulation {
             int j = (i + 1 + k % (c.n - 1)) % c.n;
             Z before;
             auto msg = speak(i, x, g, common, nullptr, &before);
+            if (beforeTrial)
+              beforeTrial(k, {i, j, x, g}, msg);
             // Replay self using the other branch's pre-trial streams. Its
             // draws and statistics never enter the original evaluation.
             Random paired = other;
