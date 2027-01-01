@@ -74,6 +74,7 @@ def summarize_hist(hist, matched, own):
 
 def read_run(path, seed, repeat, limit):
     rows = [s.split() for s in reversed(path.read_text().splitlines())]
+    require(rows and all(rows) and rows[0][:2] == ["end", "curve"], path)
     expected = (f'config rnn map none 1 2 1 0 {seed} --max-message {limit} --max-time 64 '
                 f'--counts --independent-partners --reinstruct {repeat} --streams trial '
                 '--histogram --swap-all --swap-same --curve').split()
@@ -81,6 +82,7 @@ def read_run(path, seed, repeat, limit):
     training, evaluation = [], []
     previous = total = cpu = 0
     prior_cuts = (0, 0)
+    prior_sums = (0., 0., 0.)
     for point in POINTS:
         info = dict(seed=seed, repeat=repeat, limit=limit, rounds=point)
         (tag, t, trials, time, wins, ret, grad, update, reward, messages, symbols,
@@ -93,6 +95,10 @@ def read_run(path, seed, repeat, limit):
                 int(ns) > cpu and all(math.isfinite(float(v)) for v in
                 [ret, grad, update, reward, g, u, displacement]) and
                 math.isclose(float(g), 3600*float(u), rel_tol=1e-8), info)
+        sums = tuple(map(float, (ret, grad, update)))
+        require(all(math.isclose(end-start, float(delta), rel_tol=1e-8, abs_tol=1e-8)
+                    for start, end, delta in zip(prior_sums, sums, (reward, g, u))), info)
+        prior_sums = sums
         tag, a, b = rows.pop()
         cuts = (int(a), int(b))
         require(tag == 'cuts' and all(x >= y for x,y in zip(cuts, prior_cuts))
@@ -129,6 +135,11 @@ def read_run(path, seed, repeat, limit):
             require(v['eligible']+v['silent']+v['first_message_cuts'] == v['n'] and
                     v['first_action_cuts'] <= v['dialogue_cuts'] and
                     v['first_message_cuts'] <= v['message_cuts'], info)
+            if not repeat:
+                require(v['utterances'] == v['eligible'] and
+                        v['first_action_cuts'] == v['dialogue_cuts'] and
+                        v['first_message_cuts'] == v['message_cuts'] and
+                        v['time'] == v['writes']+v['first_symbols']+limit*v['message_cuts'], info)
             groups[matched,own] = dict(**info, matched=matched, own=own, **v,
                                        all_first=None, all_changed=None,
                                        same_first=None, same_changed=None)

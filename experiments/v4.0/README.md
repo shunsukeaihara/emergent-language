@@ -143,3 +143,18 @@ bash experiments/v4.0/run.sh pilot
 ```sh
 bash experiments/v4.0/run.sh explore
 ```
+
+### 保存記録の集計と検査
+
+```sh
+python3 experiments/v4.0/analyze.py pilot
+python3 experiments/v4.0/test_analysis.py
+python3 experiments/v4.0/analyze.py explore
+```
+
+[読取処理](records.py) と[集計](analyze.py) は学習を起動しない。計画した種と条件を列挙し、実行版、終了コード、全引数、評価時点、学習回数、区間と累積の整合性を調べる。各分岐の 160 回ずつの第一声別分布から初回正解、無発話、差し替え対象、同長の別候補のある件数を再計算する。設定違いや破損した成功記録があれば集計を止める。欠損・中断は完了表に残し、その実行を平均に含めない。[集計テスト](test_analysis.py) では閾値ちょうどと直下、変更なし、欠損、記録の破損、対応差と Wilson 区間を検査する。
+
+- `repeat` は再指示ありで 1、`limit` は発話上限。`matched` は初期一致で 1、`own` は自己で 1。率と差は 1 が 100%。空欄は非対象または未判定。
+- 学習では `trials`、`wins`、`time`、超過と選択回数は累積。`messages`（応答に進んだ回数）、`symbols`（超過前の記号も含む）、`writes` は直前の時点からの区間合計。`reward` は同区間の対話あたり平均、`grad_rms` と `update_rms` は個体・更新あたりの勾配と実更新のノルムの二乗平均平方根。`displacement` は初期重みからの距離の個体間二乗平均平方根。時点の CPU 秒は通常評価まで、完了表は最後の介入も含む。
+- 集団別評価は原則として合計。平均 T は `time/n`、総記号数は `time−writes`。第一声で完成した非空列の件数は `eligible`、異なる列の種類数は `words`、平均長は `first_symbols/eligible`。列別分布の `.` は無発話、末尾 `!` は発話未完成、`incomplete` は発話または操作の未完了。状態番号 0、1、2、3 は順に 00、01、10、11。
+- 独立検証の起動は `bash experiments/v4.0/run.sh verify` とし、探索の同時合格 6/8 未満なら実行前に停止する。検証時の集計は `python3 experiments/v4.0/analyze.py verify`。図だけは任意で、集計済み CSV から `python3 experiments/v4.0/plot.py` で作る（Matplotlib 3.10.8、Noto Sans CJK JP）。
