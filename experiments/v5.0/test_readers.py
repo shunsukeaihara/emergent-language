@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compare_readers import (CONTEXTS, PEOPLE, Trial, agreement, describe, first_loop,
-                             loop_exit, mode, pool)
+                             loop_exit, matched_stops, mode, pool)
 from full_log import dialogue
 
 
@@ -48,19 +48,22 @@ def corpus(code):
             for x,g in CONTEXTS for k in (0,1)]
 
 
-people,pairs = agreement(corpus(lambda i,x,g:'a'))
+people,pairs,hearing = agreement(corpus(lambda i,x,g:'a'))
 assert all(p['within']==100 and p['distinct']==0 and p['comparable']==16 for p in people)
+assert matched_stops(1,{'r':hearing})==[]
+test = matched_stops(1,{'r':hearing,'s':{k:v for k,v in hearing.items() if k!=(1,0,'a')}})
+assert len(test)==30 and all(r['x']!=0 and r['within']==r['between']==100 for r in test)
 assert all(p['heard_own_repeated']==48 and p['own_matches']==0 for p in people)
 assert all(p['same_goal']==p['other_goal']==p['stop_agreement']==100 for p in pairs)
-people,pairs = agreement(corpus(lambda i,x,g:'a'*(g+1)))
+people,pairs,hearing = agreement(corpus(lambda i,x,g:'a'*(g+1)))
 assert all(p['within']==100 and p['distinct']==p['comparable']==16 for p in people)
 assert all(p['same_goal']==100 and p['other_goal']==0 for p in pairs)
-people,pairs = agreement(corpus(lambda i,x,g:'a'*(i+1)))
+people,pairs,hearing = agreement(corpus(lambda i,x,g:'a'*(i+1)))
 # Each pair of listeners hears the third speaker, even with disjoint speaker lexicons.
 assert all(p['same_goal']==0 and p['heard_common']==16 and p['stop_agreement']==100 for p in pairs)
 assert all(p['heard_own']==0 for p in people)
-people,_ = agreement([trial(i,k,0,1,'a:3 .') for i in PEOPLE for k in (0,1)])
+people,_,_ = agreement([trial(i,k,0,1,'a:3 .') for i in PEOPLE for k in (0,1)])
 assert all(p['heard_own_repeated']==p['own_matches']==1 for p in people)
-people,pairs = agreement([a])
+people,pairs,hearing = agreement([a])
 assert all(p['heard_common']==0 and p['stop_agreement'] is None for p in pairs)
 print('Repeated visits, incomplete turns, loops, agreement, coverage and discrimination OK')

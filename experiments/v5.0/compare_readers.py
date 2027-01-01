@@ -218,7 +218,26 @@ def agreement(trials, folder=None):
                           comparable_goals=len(different), heard_union=len(keys),
                           heard_common=len(common), stop_agreement=percent(stops),
                           heard_repeated=len(repeated), stop_within=within_stop, stop_between=between_stop))
-    return individuals, pairs
+    return individuals, pairs, hearing
+
+
+def matched_stops(seed, readers):
+    """Compare listeners on identical locations and strings in two confirmed runs."""
+    if len(readers) != 2:
+        return []
+    repeated = [{(x,w) for (k,x,w),(_,rate) in data.items() if k==i and rate is not None}
+                for data in readers.values() for i in PEOPLE]
+    common = set.intersection(*repeated)
+    rows = []
+    for reader,data in readers.items():
+        for x,w in sorted(common):
+            positions = [mode(data[i,x,w][0]) for i in PEOPLE]
+            within = percent(data[i,x,w][1] for i in PEOPLE)
+            between = percent(overlap(data[i,x,w][0],data[j,x,w][0]) for i,j in PAIRS)
+            rows.append(dict(seed=seed,reader=reader,x=x,word=w,
+                             within=within,between=between,
+                             stop0=positions[0],stop1=positions[1],stop2=positions[2]))
+    return rows
 
 
 def describe(trials, folder):
@@ -306,6 +325,7 @@ def describe(trials, folder):
 
 def collect():
     runs, totals, speakers, pairs, words = [], [], [], [], []
+    confirmed = defaultdict(dict)
     for seed,reader in product((1201,1202), ('independent','map')):
         folder = ROOT/'raw/readers'/f'{reader}-{seed}-128'
         own = []
@@ -321,9 +341,14 @@ def collect():
             totals.append(dict(**cfg,mode=mode,**summary))
             words.extend(dict(**cfg,mode=mode,**v) for v in vocab)
             print(cfg,mode,summary)
-        people, comparison = agreement(trials,folder)
+        people, comparison, hearing = agreement(trials,folder)
+        if status=='confirmed':
+            confirmed[seed][reader] = hearing
         speakers.extend(dict(**cfg,**p) for p in people)
         pairs.extend(dict(**cfg,**p) for p in comparison)
+    matched = [r for seed,readers in confirmed.items() for r in matched_stops(seed,readers)]
+    if matched:
+        write(ROOT/'reader_matched.csv',matched)
     for name,table in [('runs',runs),('totals',totals),('speakers',speakers),
                        ('pairs',pairs),('words',words)]:
         write(ROOT/f'reader_{name}.csv',table)
