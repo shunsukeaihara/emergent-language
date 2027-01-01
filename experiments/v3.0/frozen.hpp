@@ -1,40 +1,6 @@
 #pragma once
-#include "../v2.0/simulation.hpp"
+#include "../v2.0/pool.hpp"
 #include <sstream>
-
-struct Changes {
-  long eligible = 0, changed = 0, missing = 0, noAlternative = 0;
-};
-
-struct Pool {
-  // Index 0 contains the entire multiset. Other indices preserve length.
-  vector<Message> words[17];
-
-  void add(const Message &m) {
-    words[0].push_back(m);
-    words[m.size() - 1].push_back(m);
-  }
-
-  void draw(Message &m, bool same, Engine &rng, Changes &count) const {
-    if (m.size() == 1 || m.back() != 2)
-      return;
-    count.eligible++;
-    auto &choices = words[same ? m.size() - 1 : 0];
-    if (choices.empty()) {
-      count.missing++;
-      return;
-    }
-    if (same && all_of(choices.begin(), choices.end(),
-                       [&](const Message &v) { return v == m; })) {
-      count.noAlternative++;
-      return;
-    }
-    auto &v = choices[uniform_int_distribution<size_t>(0, choices.size()-1)(rng)];
-    check(!same || v.size() == m.size());
-    count.changed += v != m;
-    m = v;
-  }
-};
 
 struct Frozen {
   Config c{};

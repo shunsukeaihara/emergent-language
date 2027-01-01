@@ -5,7 +5,7 @@ make
 [[ $# == 0 || ( $# == 1 && $1 == normal ) ]] || exit 2
 mkdir -p raw
 python3 records.py manifest >raw/manifest.new
-sha256sum Makefile *.cpp *.hpp *.py run.sh ../v2.0/{math,model,simulation}.hpp \
+sha256sum Makefile *.cpp *.hpp *.py run.sh ../v2.0/{math,model,simulation,pool}.hpp \
   ../v1.0/{model,rnn}.hpp ../v2.0/{exchange,factorial}_runs.csv build/evaluate >raw/version.new
 if [[ -e raw/version ]]; then
   cmp raw/version{,.new}

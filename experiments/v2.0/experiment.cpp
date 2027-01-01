@@ -1,4 +1,4 @@
-#include "simulation.hpp"
+#include "responses.hpp"
 #include "tests.hpp"
 int number(string s) {
   size_t n;
@@ -28,10 +28,13 @@ void evaluateDirect(Simulation &frozen) {
 void exchangeFinal(Simulation &s, int draws) {
   Random common(s.key(3)), probe(s.key(10));
   map<pair<int, Message>, int> words;
+  long index = 0;
   for (int k = 0; k < 160; k++)
     for (int x = 0; x < 4; x++)
       for (int g = 0; g < 4; g++)
         for (int i = 0; i < s.c.n; i++) {
+          if (s.c.trialStreams)
+            common = s.fresh(3, index++);
           auto msg = s.speak(i, x, g, common, nullptr);
           if (x == g)
             continue;
@@ -80,8 +83,11 @@ void exchangeFinal(Simulation &s, int draws) {
   }
   cout << setprecision(15);
 }
+struct Diagnostics {
+  bool histogram = false, swapAll = false, swapSame = false;
+};
 void curve(Config c, const vector<int> &points, bool trace, bool counts,
-           bool direct, int exchange) {
+           bool direct, int exchange, Diagnostics d) {
   Simulation train(c);
   int round = 0;
   for (int target : points) {
@@ -103,8 +109,11 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
       }
       w = train.agents[i].weights;
     }
+    vector<FirstResponse> rows;
+    bool probe = target == points.back() && (d.swapAll || d.swapSame);
     frozen.evaluate(160, false, false,
-                    trace && target == points.back() ? &cout : nullptr);
+                    trace && target == points.back() ? &cout : nullptr, {},
+                    d.histogram || probe ? &rows : nullptr);
     if (direct && target == points.back())
       evaluateDirect(frozen);
     if (exchange && target == points.back())
@@ -130,6 +139,8 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
               stats.write(cout);
               if (c.limited())
                 cout << " " << stats.cuts.message << " " << stats.cuts.dialogue;
+              if (d.histogram)
+                cout << " " << stats.writes << " " << stats.utterances;
               cout << '\n';
             }
     if (counts) {
@@ -138,6 +149,23 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
         cout << " " << train.observations[i] << " " << train.choices[i];
       cout << '\n';
     }
+    if (d.histogram)
+      distribution(rows, cout);
+    if (probe)
+      for (bool same : {false, true}) {
+        if (!(same ? d.swapSame : d.swapAll))
+          continue;
+        auto result = swapFirst(frozen, rows, same);
+        for (int own : {0, 1}) {
+          auto &p = result[own];
+          auto &e = p.edits;
+          cout << "swap " << same << " " << own << " " << p.n << " " << p.first
+               << " " << e.eligible << " " << e.changed << " " << e.noAlternative
+               << '\n';
+        }
+      }
+    for (int i = 0; i < c.n; ++i)
+      check(frozen.agents[i].weights == train.agents[i].weights);
     cout << flush;
   }
   cout << "end curve " << cpu() << endl;
@@ -151,41 +179,56 @@ int main(int argc, char **argv) try {
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
   int arg = 9, exchange = 0;
-  bool message = false, time = false, trace = false, counts = false,
-       direct = false;
+  Diagnostics d;
+  bool trace = false, counts = false, direct = false;
+  set<string> flags;
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
-    if (flag == "--exchange-final" && !exchange) {
+    check(flags.insert(flag).second);
+    if (flag == "--histogram") {
+      d.histogram = true;
+      continue;
+    }
+    if (flag == "--swap-all" || flag == "--swap-same") {
+      (flag == "--swap-all" ? d.swapAll : d.swapSame) = true;
+      continue;
+    }
+    if (flag == "--exchange-final") {
       check(arg < argc);
       exchange = number(argv[arg++]);
       check(exchange > 0);
       continue;
     }
-    if (flag == "--direct-final" && !direct) {
+    if (flag == "--direct-final") {
       direct = true;
       continue;
     }
-    if (flag == "--counts" && !counts) {
+    if (flag == "--counts") {
       counts = true;
       continue;
     }
-    if (flag == "--independent-partners" && !c.independentPartners) {
+    if (flag == "--independent-partners") {
       c.independentPartners = true;
       continue;
     }
-    if (flag == "--trace-final" && !trace) {
+    if (flag == "--trace-final") {
       trace = true;
       continue;
     }
     check(arg < argc);
-    if (flag == "--max-message" && !message) {
-      message = true;
-      c.maxMessage = number(argv[arg++]);
-    } else if (flag == "--max-time" && !time) {
-      time = true;
-      c.maxTime = number(argv[arg++]);
-    } else
-      throw invalid_argument("unknown or repeated limit");
+    string value = argv[arg++];
+    if (flag == "--reinstruct") {
+      check(value == "0" || value == "1");
+      c.reinstruct = value == "1";
+    } else if (flag == "--streams") {
+      check(value == "legacy" || value == "trial");
+      c.trialStreams = value == "trial";
+    } else if (flag == "--max-message")
+      c.maxMessage = number(value);
+    else if (flag == "--max-time")
+      c.maxTime = number(value);
+    else
+      throw invalid_argument("unknown option");
   }
   check(argc == 9 || arg + 1 < argc);
   c.validate();
@@ -200,7 +243,7 @@ int main(int argc, char **argv) try {
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);
     }
-    curve(c, points, trace, counts, direct, exchange);
+    curve(c, points, trace, counts, direct, exchange, d);
     return 0;
   }
   Simulation s(c);

@@ -1,4 +1,5 @@
 #pragma once
+#include "instruction_tests.hpp"
 #include "simulation.hpp"
 void closeTo(double x, double y, double eps = 1e-8) {
   if (!(abs(x - y) < eps)) {
@@ -144,6 +145,7 @@ void cutoffTests() {
   closeTo(grad[D + 15 + msg[0]], 2. / 3);
 }
 void tests() {
+  instructionTests();
   cutoffTests();
   Model::Likelihood extreme;
   extreme.terms.push_back({{-400, -386, 560}, {}, 1});

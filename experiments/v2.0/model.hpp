@@ -5,6 +5,7 @@ struct Config {
   int shared, n, dialogs, solo, seed;
   int maxMessage = 0, maxTime = 0;
   bool independentPartners = false;
+  bool reinstruct = true, trialStreams = false;
   bool limited() const { return maxMessage || maxTime; }
   long remaining(long time) const {
     return maxTime ? maxTime - time : numeric_limits<long>::max();
