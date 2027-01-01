@@ -1,0 +1,7 @@
+seed,reader,rounds,bank,status,mode,n,hit,silent,wrong,timeout,overlength,sent,complete,median_sent,shortest,hit_loops,hit_exit_same,miss_loops,hit_pass,miss_pass,miss_after_stop
+1201,independent,40000,2047,confirmed,peer,7200,7190,0,2,8,0,43514,43508,5.0,2183,557,525,8,833,6,0
+1201,independent,40000,2047,confirmed,self,7200,4531,0,3,2666,0,175770,174823,6,1108,991,960,2276,447,268,5
+1201,map,55000,2047,confirmed,peer,7200,7190,0,0,10,0,41570,41566,5.0,1988,890,850,10,1022,1,0
+1201,map,55000,2047,confirmed,self,7200,3099,0,38,4063,0,274953,273082,5,744,886,849,3880,453,870,3
+1202,independent,110000,22,unstable,peer,7200,5621,281,603,695,0,77858,77450,5,1037,433,430,541,845,359,225
+1202,map,115000,23,plateau,peer,7200,6470,61,15,654,0,88240,87866,6.0,1058,846,840,580,797,289,430
