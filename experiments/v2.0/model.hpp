@@ -9,11 +9,22 @@ struct Config {
   bool reinstruct = true, trialStreams = false;
   int requireStartRounds = 0;
   bool balancedPartners = false;
+  int side = 2;
+  int states() const { return side * side; }
+  int coarse(int x) const { return side == 2 ? x : 2*(x/8) + (x%4)/2; }
+  int fine(int x) const { return 2*((x/4)%2) + x%2; }
+  int expand(int x, int f) const { return 8*(x/2) + 2*(x%2) + 4*(f/2) + f%2; }
+  int moveCell(int x, int a) const {
+    int stride = a < 2 ? side : 1;
+    int v = x / stride % side;
+    return x + stride * (clamp(v + (a%2 ? 1 : -1), 0, side-1) - v);
+  }
   bool limited() const { return maxMessage || maxTime; }
   long remaining(long time) const {
     return maxTime ? maxTime - time : numeric_limits<long>::max();
   }
   void validate() const {
+    check(side == 2 || (side == 4 && balancedPartners && n == 3));
     check(maxMessage >= 0 && maxTime >= 0);
     bool independent = reader == "independent";
     if (balancedPartners)
@@ -61,8 +72,11 @@ enum Offset {
   Size = 284
 };
 using Params = array<double, Size>;
-Arr<2> bits(int x) { return {grounded::bit(x, 2), grounded::bit(x, 1)}; }
 struct Model {
+  Arr<2> bits(int x) const {
+    auto coord = [&](int v) { return (2.0*v - (cfg.side-1))/(cfg.side-1); };
+    return {coord(x/cfg.side), coord(x%cfg.side)};
+  }
   Config cfg;
   Params weights{};
   Arr<Size> w;
@@ -174,7 +188,7 @@ struct Model {
         *trace << a;
       if (writes == remaining)
         return -1; // Chosen but never executed.
-      x = grounded::change(x, a);
+      x = cfg.moveCell(x, a);
       writes++;
       h = linear<4>(Q, h, Q + 40) + linear<4>(Q + 16, bits(fixedObservation < 0 ? x : fixedObservation), -1);
       for (int i = 0; i < 4; i++)

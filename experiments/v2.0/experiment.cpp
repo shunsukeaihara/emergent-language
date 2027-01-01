@@ -86,6 +86,7 @@ void exchangeFinal(Simulation &s, int draws) {
 }
 struct Diagnostics {
   bool histogram = false, swapAll = false, swapSame = false;
+  bool words = false, directions = false;
   bool peers = false, replayAll = false, replaySame = false;
   bool initial = false, required = false, mass = false, tasks = false;
   int draws = 0;
@@ -135,9 +136,10 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
     vector<FirstResponse> rows;
     bool probe = target == points.back() && (d.swapAll || d.swapSame);
     bool partners = target == points.back() && (d.peers || d.replayAll || d.replaySame);
-    frozen.evaluate(160, false, false,
+    bool words = target == points.back() && d.words;
+    frozen.evaluate(c.side == 4 ? 10 : 160, false, false,
                     trace && target == points.back() ? &cout : nullptr, {},
-                    d.histogram || probe || partners ? &rows : nullptr);
+                    d.histogram || probe || partners || words ? &rows : nullptr);
     if (direct && target == points.back())
       evaluateDirect(frozen);
     if (exchange && target == points.back())
@@ -161,6 +163,22 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
       if (c.balancedPartners)
         reportContacts(train, cout);
     }
+    if (words) {
+      map<tuple<int,int,int,string>,int> counts;
+      for (auto &r : rows) {
+        auto [i,j,x,g] = r.trial;
+        if (r.own || x == g) continue;
+        string w;
+        if (r.msg.back() != 2) w = "!";
+        else if (r.msg.size() == 1) w = ".";
+        else for (size_t k = 0; k+1 < r.msg.size(); ++k) w += char('a'+r.msg[k]);
+        ++counts[{i,x,g,w}];
+      }
+      for (auto &[key,n] : counts) {
+        auto [i,x,g,w] = key;
+        cout << "word " << i << " " << x << " " << g << " " << w << " " << n << '\n';
+      }
+    }
     if (partners) {
       if (d.peers) {
         auto p = compareListeners(frozen, rows);
@@ -171,6 +189,16 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
         if (!(same ? d.replaySame : d.replayAll))
           continue;
         auto p = replayDialogue(frozen, rows, same);
+        if (d.directions)
+          for (int i = 0; i < c.n; ++i)
+            for (int j = 0; j < c.n; ++j) {
+              if (i == j) continue;
+              auto &v = p.direction[i][j];
+              auto &e = p.edits[i][j];
+              cout << "direction " << same << " " << i << " " << j << " "
+                   << v.n << " " << v.last << " " << e.eligible << " " << e.changed
+                   << " " << e.missing << " " << e.noAlternative << '\n';
+            }
         auto &e = p.changes;
         cout << "replay " << same << " " << p.stats.n << " " << p.stats.first
              << " " << p.stats.last << " " << e.eligible << " " << e.changed
@@ -237,6 +265,8 @@ int main(int argc, char **argv) try {
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
     check(flags.insert(flag).second);
+    if (flag == "--words") { d.words = true; continue; }
+    if (flag == "--directions") { d.directions = true; continue; }
     if (flag == "--balanced-partners") {
       c.balancedPartners = true;
       continue;
@@ -295,7 +325,8 @@ int main(int argc, char **argv) try {
     }
     check(arg < argc);
     string value = argv[arg++];
-    if (flag == "--require-start-rounds") {
+    if (flag == "--side") c.side = number(value);
+    else if (flag == "--require-start-rounds") {
       c.requireStartRounds = number(value);
       check(c.requireStartRounds >= 0);
     } else if (flag == "--probe-draws-per-half") {
@@ -317,6 +348,8 @@ int main(int argc, char **argv) try {
   }
   check(argc == 9 || arg + 1 < argc);
   c.validate();
+  if (c.side == 4) check(!direct && !exchange && !d.histogram && !d.swapAll && !d.swapSame);
+  if (d.directions) check(d.replaySame || d.replayAll);
   if (d.peers || d.replayAll || d.replaySame)
     check(c.trialStreams && c.maxTime > 0);
   if (flags.count("--require-start-rounds") || d.required || d.tasks || d.mass || d.draws)

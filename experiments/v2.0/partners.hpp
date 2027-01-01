@@ -7,9 +7,9 @@ void reportContacts(const Simulation &s, ostream &out) {
       if (i == j)
         continue;
       auto &v = s.contacts[i][j];
-      auto range = minmax_element(begin(v.tasks), end(v.tasks));
+      auto range = minmax_element(begin(v.tasks), begin(v.tasks) + s.c.states()*s.c.states());
       out << "contact " << i << " " << j << " "
-          << accumulate(begin(v.tasks), end(v.tasks), 0L) << " "
+          << accumulate(begin(v.tasks), begin(v.tasks) + s.c.states()*s.c.states(), 0L) << " "
           << *range.first << " " << *range.second << " " << v.received << '\n';
     }
 }
@@ -27,7 +27,7 @@ Agreement compareListeners(Simulation &s, const vector<FirstResponse> &rows) {
     if (r.own)
       continue;
     auto [i,j,x,g] = r.trial;
-    long id = s.trialIndex(index / (16*s.c.n),x,g,i,index);
+    long id = s.evalIndex(index / (s.c.states()*s.c.states()*s.c.n),x,g,i,index);
     index++;
     if (x == g || r.msg.size() == 1 || r.msg.back() != 2)
       continue;
@@ -57,13 +57,15 @@ Agreement compareListeners(Simulation &s, const vector<FirstResponse> &rows) {
 struct DialogueProbe {
   Stats stats;
   Changes changes;
+  Stats direction[MaxAgents][MaxAgents]{};
+  Changes edits[MaxAgents][MaxAgents]{};
 };
 
 // Reuse the experiment 3 replay. A speaker has 160 draws per task in every
 // population. Pool across listeners so pool sizes do not shrink with N.
 DialogueProbe replayDialogue(Simulation &s, const vector<FirstResponse> &rows,
                              bool same, bool sham = false) {
-  Pool pools[MaxAgents][4];
+  Pool pools[MaxAgents][16];
   for (auto &r : rows) {
     auto [i,j,x,g] = r.trial;
     if (!r.own && x != g && r.msg.size() > 1 && r.msg.back() == 2)
@@ -75,14 +77,14 @@ DialogueProbe replayDialogue(Simulation &s, const vector<FirstResponse> &rows,
     if (r.own)
       continue;
     auto [i,j,x,g] = r.trial;
-    long id = s.trialIndex(index / (16*s.c.n),x,g,i,index);
+    long id = s.evalIndex(index / (s.c.states()*s.c.states()*s.c.n),x,g,i,index);
     index++;
     if (x == g)
       continue;
     Engine draw(s.key(same ? 44 : 43)+id);
-    Simulation::Replay intervention{result.stats, [&](int state, Message &m) {
+    Simulation::Replay intervention{result.direction[i][j], [&](int state, Message &m) {
       if (!sham)
-        pools[i][state].draw(m,same,draw,result.changes);
+        pools[i][state].draw(m,same,draw,result.edits[i][j]);
     }};
     Message first = r.msg;
     intervention.later(x,first);
@@ -90,5 +92,19 @@ DialogueProbe replayDialogue(Simulation &s, const vector<FirstResponse> &rows,
     int y = s.branch(r.trial,0,first,{},false,nullptr,&stream,&intervention);
     check(first != r.msg || y == r.state);
   }
+  for (int i = 0; i < s.c.n; ++i)
+    for (int j = 0; j < s.c.n; ++j) {
+      auto &v = result.direction[i][j];
+      result.stats.n += v.n;
+      result.stats.first += v.first;
+      result.stats.last += v.last;
+      result.stats.fast += v.fast;
+      result.stats.time += v.time;
+      auto &e = result.edits[i][j];
+      result.changes.eligible += e.eligible;
+      result.changes.changed += e.changed;
+      result.changes.missing += e.missing;
+      result.changes.noAlternative += e.noAlternative;
+    }
   return result;
 }

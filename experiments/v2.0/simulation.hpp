@@ -19,10 +19,24 @@ vector<Trial> schedule(Config c, int round) {
       shifts[t] = t % period;
     shuffle(tasks.begin(), tasks.end(), order);
     shuffle(shifts.begin(), shifts.end(), pairing);
+    // Two consecutive rounds have opposite partners for each coarse task.
+    // Use each fine pair once in 16 rounds and invert its partner in the next 16.
+    array<int,16> fine;
+    if (c.side == 4) {
+      iota(fine.begin(), fine.end(), 0);
+      Engine locations(seed + 40000 + round/32);
+      shuffle(fine.begin(), fine.end(), locations);
+    }
     for (int t : tasks) {
       int step = 1 + (shifts[t] + round) % period;
+      int x = t/4, g = t%4;
+      if (c.side == 4) {
+        int f = fine[2*((round/2)%8) + ((step-1) ^ ((round/16)%2))];
+        x = c.expand(x, f/4);
+        g = c.expand(g, f%4);
+      }
       for (int i = 0; i < c.n; ++i)
-        trials.push_back({i, (i + step) % c.n, t / 4, t % 4});
+        trials.push_back({i, (i + step) % c.n, x, g});
     }
     return trials;
   }
@@ -156,9 +170,9 @@ struct Simulation {
   Timing gen, read, action, update;
   Cuts cuts;
   Stats stats[2][2][MaxAgents][MaxAgents]{};
-  vector<Record> records[MaxAgents][4];
+  vector<Record> records[MaxAgents][16];
   struct Contacts {
-    long tasks[16]{}, received = 0;
+    long tasks[256]{}, received = 0;
   };
   Contacts contacts[MaxAgents][MaxAgents]{};
   Simulation(Config c)
@@ -176,8 +190,13 @@ struct Simulation {
   }
   // Fixed stride keeps a speaker's draws paired when other agents are added.
   long trialIndex(int round, int x, int g, int i, long fallback) const {
-    return c.balancedPartners ? ((long(round) * 16 + 4*x + g) * MaxAgents + i)
+    return c.balancedPartners ? ((long(round) * 16 + 4*c.coarse(x) + c.coarse(g)) * MaxAgents + i)
                               : fallback;
+  }
+  long evalIndex(int k, int x, int g, int i, long index) const {
+    if (c.side == 4)
+      k += 10*(4*c.fine(x) + c.fine(g));
+    return trialIndex(k,x,g,i,index);
   }
   void startEvaluation(long index) {
     if (c.trialStreams) {
@@ -233,7 +252,7 @@ struct Simulation {
       Experience a{}, b{};
       TrainingTask *task = counts ? &counts->tasks[i][x][g] : nullptr;
       if (c.balancedPartners)
-        contacts[i][j].tasks[4*x+g]++;
+        contacts[i][j].tasks[c.states()*x+g]++;
       if (c.trialStreams)
         (i == j ? solo : dialogue) = fresh(i == j ? 24 : 20,
                                           trialIndex(round,x,g,i,trials));
@@ -418,11 +437,11 @@ struct Simulation {
                 bool requireStart = false) {
     long index = 0;
     for (int k = 0; k < repeats; k++) {
-      for (int x = 0; x < 4; x++)
-        for (int g = 0; g < 4; g++)
+      for (int x = 0; x < c.states(); x++)
+        for (int g = 0; g < c.states(); g++)
           for (int i = 0; i < c.n; i++) {
             int j = (i + 1 + k % (c.n - 1)) % c.n;
-            long trial = trialIndex(k,x,g,i,index++);
+            long trial = evalIndex(k,x,g,i,index++);
             startEvaluation(trial);
             Z before;
             auto msg = speak(i, x, g, common, nullptr, &before);
