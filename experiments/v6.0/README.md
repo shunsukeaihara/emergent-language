@@ -41,3 +41,36 @@
 - 新規の種 800〜807 で各 4 条件、計 32 実行。実験 2 の倍の 8 組で、対応差の SD を仮に 3 ポイントとすると SE は約 1.06 ポイント。個別の方向は独立反復としない。各実行 900 CPU 秒、2 GiB、同時 4 実行以内。検査上限 1,800、探索上限 28,800 CPU 秒。実験 2 の 2D・3D はこのモデルで平均約 19・37 CPU 秒だった。
 - 主比較で上記の改善または低下の候補が出るか、9 人で課題達成かつ同長差し替えの基準を満たす集団が 6/8 以上なら、該当した判定だけを未使用の種 900〜915 の 2 人と 9 人で検証する（32 実行、28,800 CPU 秒以内）。同方向の平均差と 12/16 組以上の個別差が 5 ポイント以上、または該当の同時合格が 12/16 以上で再現とする。移行しなければ探索で終了。学習延長や人数の追加はしない。
 - 数値・資源異常は中断理由を記録し、報酬に含めない。移行・再現の集団数の分母は予定数。平均と標本 SD は完走集団、対応差と SE・正零負の組数は両方完走した組だけ。未完了を補完しない。実行順と設定はシェルで制御し、保存済みの記録だけを集計する。
+
+## 実装と探索前の検査
+
+計画版は `1fbe882`、実装と試行は `8ce1425`。Linux 6.18.64 x86_64、AMD EPYC 9V74、g++ 14.2.0（Debian 14.2.0-19）、Python 3.12.14。[共通 Makefile](../v2.0/Makefile)の C++17、`-O3 -Wall -Wextra -Wpedantic -ffp-contract=off`。実行ファイルの SHA-256 は `8e0698040f8b214bff8e13621736c5823b32f9d6b24ece6f379e20c112cb7e01`。
+
+[学習と評価](../v2.0/simulation.hpp)に相手を均等に割り当てる選択肢を追加。巡・課題・話者から固定幅で試行番号を決める。新しい割当方式を全 4 条件で使い、学習時の人数だけを変更する。[相手を替える検査と差し替え](../v2.0/partners.hpp)はそれぞれ別の引数で有効にする。[実行スクリプト](run.sh)は同じ実行ファイルに次の引数を渡す。
+
+```sh
+experiments/v2.0/build/experiment rnn independent none 1 "$N" 1 0 "$SEED" \
+  --max-message 16 --max-time 64 --counts --balanced-partners --streams trial \
+  --reinstruct 1 --eval-initial --peer-probe --replay-all --replay-same \
+  --curve 35 100 300 1000 3000 5000 7000 10000
+```
+
+- 改修前の `4433407` と改修後の旧設定（N = 2、3、種 799、`--max-message 16 --max-time 64 --counts --independent-partners --streams trial --histogram --swap-all --swap-same --curve 1 35 100`）は、point と end の CPU 時間を除き 4,593 行と 10,017 行が一致した。
+- [共通テスト](../v2.0/partner_tests.hpp)と[引数の検査](test_options.py)で各相手への割当、初期重み、試行の対応、全方向の分母、対照の独立性、何も替えずに再生した結果と通常評価の一致を確認。実験 3 の回帰テストは重みファイルがなく一度停止した。[実験 2 の復元手順](../v2.0/exchange.sh)のうち種 100 の 2D・RNN/MAP と 3S・可逆変換/逆変換の 2 件を再生成し、テストに合格した。これらは探索に含めない。
+- 種 799 は 2 人で 17.73 CPU 秒、9 人で 81.19 CPU 秒、計 98.92 CPU 秒。両方とも全 9 時点・全検査を完了し、各方向の最終課題別担当数は 10,000 回と 1,250 回だった。8 組の探索を人数比例で概算すると約 1,370 CPU 秒。[読込検査](readings.py)と[判定テスト](test_analysis.py)で設定混在・破損・欠損の拒否、異なる分母、境界値、未完了の組、両方向の移行規則を確認した。
+
+ルートから実行したコマンドを示す。新しい作業場所で同じ検査を行う場合、実験 3 のテストには上記 2 件を用意する。
+
+```sh
+make -C experiments/v2.0 test
+(cd experiments/v2.0 && python3 test_curves.py && python3 test_factorial.py && python3 test_exchange.py)
+make -C experiments/v3.0 test
+python3 experiments/v4.0/test_options.py
+python3 experiments/v5.0/test_options.py
+python3 experiments/v5.0/test_analysis.py
+python3 experiments/v6.0/test_options.py
+bash experiments/v6.0/run.sh pilot
+python3 experiments/v6.0/summary.py pilot
+python3 experiments/v6.0/test_analysis.py
+bash experiments/v6.0/run.sh explore
+```
