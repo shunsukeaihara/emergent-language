@@ -2,7 +2,7 @@
 import math
 import sys
 from collections import Counter
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 from statistics import mean
 
@@ -15,6 +15,7 @@ POINTS = (0, 35, 100, 300, 600, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 
 STATES = range(4)
 WORDS = range(6)
 CONTEXTS = list(product(BITS, STATES))
+CHANGES = [(2,'left'),(1,'right'),(3,'both')]
 
 
 def arguments(seed, k, points=POINTS, draws=512):
@@ -122,6 +123,15 @@ def listener(halves, x, draws):
     return total/(6*draws)
 
 
+def stop_distributions(halves, x, draws):
+    # Descriptive only. Pool the halves without selecting a preferred word.
+    distributions = [[(a+b)/(2*draws) for a,b in zip(*pair)] for pair in zip(*halves)]
+    return dict(probe_x=mean(p[1+x] for p in distributions),
+                probe_cut=mean(p[0] for p in distributions),
+                probe_tv=mean(sum(abs(a-b) for a,b in zip(p,q))/2
+                              for p,q in combinations(distributions,2)))
+
+
 def diagnostics(rows, draws):
     mass, probes = {}, {}
     for required, i, x, g in product(BITS, BITS, STATES, STATES):
@@ -140,7 +150,9 @@ def diagnostics(rows, draws):
     contexts = {}
     for i,x in CONTEXTS:
         halves = [[probes[1-i,x,w,h] for w in WORDS] for h in BITS]
-        v = dict(B=listener(halves,x,draws))
+        v = dict(B=listener(halves,x,draws), **stop_distributions(halves,x,draws))
+        for mask,key in CHANGES:
+            v['silent_'+key] = mass[0,i,x,x^mask][0]
         for required in BITS:
             goals = [mass[required,i,x,g][1:7] for g in STATES if g != x]
             c,d,length = speaker(goals)
@@ -154,6 +166,7 @@ def diagnostics(rows, draws):
 def training(rows, info, steps, choices, totals, prev):
     time, wins, payoff, grad, update, interval, messages, symbols, writes, dg, du, dist, ns, mc, ac = totals
     count = Counter()
+    exposure = {}
     v = dict(**info, interval_trials=32*steps, trials=32*info['rounds'], wins=wins,
              time=time, cpu_s=ns/1e9, messages=messages, symbols=symbols, writes=writes,
              reward=ratio(interval,32*steps), displacement=math.sqrt(dist/2))
@@ -179,6 +192,7 @@ def training(rows, info, steps, choices, totals, prev):
                          wins=ends[1+g]+silent*(x==g),
                          symbols=sum(words[:2])+2*(sum(words[2:])+cut))
             if x != g:
+                exposure[i,x,g] = received
                 count.update(mismatch_received=received, mismatch_silent=silent,
                              unserved=int(not received))
     require((messages,symbols,writes) == (count['received'],count['symbols'],count['writes'])
@@ -193,7 +207,7 @@ def training(rows, info, steps, choices, totals, prev):
         prev[key] = value
     for key in ('silent','unfinished','action_cuts','mismatch_received','mismatch_silent','unserved'):
         v[key] = count[key] if steps else None
-    return v
+    return v, exposure
 
 
 def read_run(path, seed, k, points=POINTS, draws=512):
@@ -213,7 +227,8 @@ def read_run(path, seed, k, points=POINTS, draws=512):
         free, hist, choices = evaluation(rows,info,0)
         if point == points[-1]:
             swaps(rows,free)
-        train.append(training(rows,info,point-previous,choices,point_values+cuts,prev))
+        interval, exposure = training(rows,info,point-previous,choices,point_values+cuts,prev)
+        train.append(interval)
         previous = point
         forced, other_hist, _ = evaluation(rows,info,1)
         for key, values in hist.items():
@@ -225,8 +240,9 @@ def read_run(path, seed, k, points=POINTS, draws=512):
                     (0 <= a['first']-b['first'] <= a['silent']), info)
         runs.extend([*free.values(),*forced.values()])
         contexts = diagnostics(rows,draws)
-        for pair, v in contexts.items():
-            trajectories[pair].append(v)
+        for (i,x), v in contexts.items():
+            received = {'received_'+key: exposure[i,x,x^mask] for mask,key in CHANGES}
+            trajectories[i,x].append(v | received)
         averages = {key: mean(v[key] for v in contexts.values()) for key in contexts[0,0]}
         metrics.append(dict(**info, **breadth(hist), **averages))
     ns, = map(int,take(rows,'end','curve'))

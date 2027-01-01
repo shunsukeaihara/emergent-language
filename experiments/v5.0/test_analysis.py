@@ -1,6 +1,6 @@
 """Synthetic records only. No verification populations are used here."""
-from summary import checks, decisions, decline, gates, describe, wilson
-from readings import speaker, listener
+from summary import checks, decisions, decline, gates, describe, measures, outcomes, wilson
+from readings import speaker, listener, stop_distributions
 
 
 def communication():
@@ -16,9 +16,28 @@ def communication():
         assert listener([responses(states)]*2,0,1)==n/3
     # Selecting and evaluating on the same half would incorrectly score 1.
     assert listener([responses([1,2,3]*2),responses([2,3,1]*2)],0,1)==0
+    same = responses([0]*6)
+    assert stop_distributions([same,same],0,1) == dict(probe_x=1,probe_cut=0,probe_tv=0)
+    mixed = responses([-1,0,1]*2)
+    assert stop_distributions([mixed,mixed],0,1) == dict(probe_x=1/3,probe_cut=1/3,probe_tv=.8)
     assert decline([.5,.45,.46,.43,.41])==300
     assert decline([.5,.45,.45])==35
     assert decline([.5,.5,.44]) is None
+
+
+def received_success():
+    row = dict(n=10,matched=1,first=8,last=8,fast=8,time=4,silent=7,eligible=3,
+               first_symbols=3,words=1,message_cuts=0,dialogue_cuts=0,writes=1,
+               all_first=None,same_first=None)
+    assert measures(row)['conditional'] == 1/3
+    assert measures(row|dict(matched=0,first=2,last=2,fast=2))['conditional'] == 2/3
+    assert measures(row|dict(first=10,last=10,silent=10,eligible=0))['conditional'] is None
+    intervals = [dict(seed=s,k=k,rounds=t,mismatch_received=n)
+                 for s,k,counts in [(1,0,[2,5,9]),(1,3000,[5,9,8]),(2,3000,[4,5,6])]
+                 for t,n in zip([100,3000,10000],counts)]
+    paired = outcomes([],[],intervals)[1]
+    assert {r['contrast']:(r['mean'],r['n']) for r in paired} == {
+        'received_initial':(7,1), 'received_after':(-1,1), 'received_total':(6,1)}
 
 
 def example(n, delta, joint=False):
@@ -51,5 +70,6 @@ def thresholds():
 
 if __name__ == '__main__':
     communication()
+    received_success()
     thresholds()
     print('C/D/L/B, sustained decline, gates, incomplete pairs and Wilson interval OK')

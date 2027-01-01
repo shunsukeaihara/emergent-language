@@ -27,6 +27,7 @@ def collect(stage):
     paths = {f'{s}_{k}.{ext}' for s,k in plan for ext in ['txt','status','err']}
     require(all(p.name in paths | {'version','environment'} for p in root.iterdir()),root)
     completion, training, runs, metrics, contexts = [], [], [], [], []
+    initial = {}
     for seed,k in plan:
         file = root/f'{seed}_{k}.txt'
         status, error = file.with_suffix('.status'), file.with_suffix('.err')
@@ -38,6 +39,8 @@ def collect(stage):
                 reason = f'exit {code} {err}'.strip()
             else:
                 t,r,m,tr,cpu = read_run(file,seed,k)
+                state = [v | {'k': 0} for v in r + m if v['rounds'] == 0]
+                require(initial.setdefault(seed,state) == state, (seed,'initial state mismatch'))
                 reason = 'complete'
                 training.extend(t)
                 runs.extend(r)
@@ -62,6 +65,15 @@ def timing(seed,k,trajectories):
             v.update({label+'_initial':values[0],label+'_max':max(values),
                       label+'_final':values[-1],label+'_drop':decline(values)})
         d,b = v['D_drop'],v['B_drop']
+        if d is not None:
+            t = POINTS.index(d)
+            peak = max(range(t), key=lambda j: items[j]['D'])
+            v['peak_before_drop'] = POINTS[peak]
+            for suffix,j in [('peak',peak),('drop',t)]:
+                for key in ('D','forced_D','B','silent_left','silent_right','silent_both'):
+                    v[f'{key}_at_{suffix}'] = items[j][key]
+            for key in ('received_left','received_right','received_both'):
+                v[key] = items[t][key]
         v['order'] = ('neither' if d is None and b is None else
                       'B_only' if d is None else 'D_only' if b is None else
                       'D_first' if d < b else 'B_first' if d > b else 'same')
@@ -102,10 +114,13 @@ def gates(rows, verify=False):
 
 def measures(v):
     n = v['n']
+    # A silent trial is successful exactly when x == g. It has no listener response.
+    received_wins = v['first'] - v['matched'] * v['silent']
+    require(0 <= received_wins <= v['eligible'], v)
     data = {name:v[name]/n for name in ['first','fast','time','silent','eligible',
             'message_cuts','dialogue_cuts','writes']}
     data.update(per_success=ratio(v['time'],v['last']),
-                conditional=ratio(v['first'],v['eligible']),
+                conditional=ratio(received_wins,v['eligible']),
                 length=ratio(v['first_symbols'],v['eligible']),words=v['words'])
     for mode in ['all','same']:
         if v[mode+'_first'] is not None:
@@ -126,8 +141,18 @@ def describe(values, paired=False):
     return r
 
 
-def outcomes(runs,metrics):
+def outcomes(runs,metrics,training):
     grouped, pairs = defaultdict(list), defaultdict(dict)
+    received = defaultdict(lambda: [0,0])
+    for v in training:
+        if v['rounds']:
+            received[v['seed'],v['k']][int(v['rounds']>3000)] += v['mismatch_received']
+    for (seed,k),(early,late) in received.items():
+        if k == 3000 and (seed,0) in received:
+            before,after = received[seed,0]
+            pairs[3000,'received_initial'][seed] = early-before
+            pairs[10000,'received_after'][seed] = late-after
+            pairs[10000,'received_total'][seed] = (early-before)+(late-after)
     grid = {(r['seed'],r['k'],r['rounds'],r['required'],r['matched'],r['own']):r for r in runs}
     extra = {(v['seed'],v['k'],v['rounds']):v for v in metrics}
     for (seed,k,t,req,matched,own),v in grid.items():
@@ -135,6 +160,14 @@ def outcomes(runs,metrics):
         if not (req or matched or own):
             row.update({a:b for a,b in extra[seed,k,t].items() if a not in ('seed','k','rounds')})
         grouped[k,t,req,matched,own].append(row)
+        if k == 3000 and not req and (seed,0,t,0,matched,own) in grid:
+            base = measures(grid[seed,0,t,0,matched,own])
+            fields = {(0,0): ('silent','conditional'), (1,0): ('first','silent','time'),
+                      (0,1): ('first',), (1,1): ()}[matched,own]
+            prefix = 'matched_' if matched else 'self_' if own else ''
+            for name in fields:
+                if row[name] is not None and base[name] is not None:
+                    pairs[t,prefix+name][seed] = row[name]-base[name]
         if matched or own:
             continue
         if not req:
@@ -149,7 +182,8 @@ def outcomes(runs,metrics):
             pairs[t,'training_required' if req else 'training_free'][seed] = (
                 v['first']-base['first'])/v['n']
             if not req:
-                for name in ('C','D','L','B','D_minus_L','solved','mostly_silent','all_three'):
+                for name in ('C','D','L','B','C_minus_D','D_minus_L','forced_D','solved',
+                             'mostly_silent','always_silent','all_three'):
                     pairs[t,name][seed] = row[name]-extra[seed,0,t][name]
     summaries = []
     for (k,t,req,matched,own),rs in sorted(grouped.items()):
@@ -186,8 +220,6 @@ def main():
     print(stage,len(complete),'/',len(completion),'CPU s',sum(v['cpu_s'] for v in complete))
     if stage == 'pilot':
         require(len(complete)==2 and not args.require_pass,completion)
-        require([v for v in metrics if v['rounds']==0][0] | {'k':3000} ==
-                [v for v in metrics if v['rounds']==0][1], 'initial state mismatch')
         return
     rows = list(decisions(runs,SEEDS[stage]))
     result = report(rows,stage=='verify')
@@ -195,7 +227,7 @@ def main():
         if stage != 'explore' or not any(result.values()):
             raise SystemExit('Independent verification gate closed')
         return
-    summaries, paired = outcomes(runs,metrics)
+    summaries, paired = outcomes(runs,metrics,training)
     if stage == 'verify':
         previous = gates(list(decisions(collect('explore')[2],SEEDS['explore'])))
         print('Confirmatory results', {k:v for k,v in result.items() if previous[k]})
