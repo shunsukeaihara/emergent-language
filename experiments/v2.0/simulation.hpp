@@ -12,7 +12,9 @@ vector<Trial> schedule(Config c, int round) {
     // permutation over a full cycle, then randomize task allocations again.
     int period = c.n - 1;
     uint64_t seed = uint64_t(c.seed) << 32;
-    Engine order(seed + round), pairing(seed + 20000 + round / period);
+    // Keep the original prefix. At 40k rounds pairing occupies [20000,40000).
+    Engine order(seed + round + (round >= 10000 ? 100000 : 0));
+    Engine pairing(seed + 20000 + round / period);
     array<int,16> tasks, shifts;
     iota(tasks.begin(), tasks.end(), 0);
     for (int t = 0; t < 16; ++t)
@@ -186,6 +188,8 @@ struct Simulation {
   // Reserve four streams per trial. Trial indices are fixed by the schedule,
   // never by the number of symbols, actions or turns in earlier dialogues.
   Random fresh(int purpose, long index) const {
+    // Extended training must stay clear of the probe keys at 40-44 million.
+    if (purpose == 20 && index >= 10000L * 16 * MaxAgents) purpose = 100;
     return Random(key(purpose) + 4 * index);
   }
   // Fixed stride keeps a speaker's draws paired when other agents are added.

@@ -77,7 +77,7 @@ void partnerTests() {
               small.evalIndex(k+10*(4*c.fine(x)+c.fine(g)),c.coarse(x),c.coarse(g),0,0));
     }
   int visits[3][3][256]{};
-  for (int t = 0; t < 10000; ++t) {
+  for (int t = 0; t < 40000; ++t) {
     auto a = schedule(c,t), b = schedule(small.c,t);
     check(a.size()==48);
     for (int k = 0; k < 48; ++k) {
@@ -91,7 +91,7 @@ void partnerTests() {
     check(wide.agents[i].weights==small.agents[i].weights);
     for (int t = 0; t < 256; ++t) {
       int a = visits[i][(i+1)%3][t], b = visits[i][(i+2)%3][t];
-      check(a+b==625 && abs(a-b)==1);
+      check(a==1250 && b==1250);
     }
   }
   vector<FirstResponse> rows;

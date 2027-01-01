@@ -364,7 +364,7 @@ int main(int argc, char **argv) try {
     vector<int> points;
     for (int i = arg + 1; i < argc; i++) {
       int t = number(argv[i]);
-      check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
+      check(t > (points.empty() ? 0 : points.back()) && t <= (c.side == 4 ? 40000 : 10000));
       points.push_back(t);
     }
     check(c.requireStartRounds <= points.back());
