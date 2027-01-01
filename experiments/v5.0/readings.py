@@ -29,13 +29,21 @@ def args(seed,side,limit,points, replay=True):
 def read_run(path,seed,side,limit,points=POINTS,replay=True):
     n,states = 3,side**2
     repeats = 2560//states**2
-    lines = [line.split() for line in reversed(path.read_text().splitlines())]
+    # Full traces are exported and checked against the final evaluation by full_log.py.
+    with path.open() as source:
+        config = source.readline().split()
+        traced = '--trace-final' in config
+        lines = [line.split() for line in source if not (traced and line.startswith('trace '))]
+    lines.reverse()
     def take(*key):
         start = list(map(str,key))
         require(lines and lines[-1][:len(start)] == start,(path,key,lines[-1:]))
         return lines.pop()[len(start):]
 
-    require(take('config') == args(seed,side,limit,points,replay),path)
+    expected = args(seed,side,limit,points,replay)
+    if traced:
+        expected.insert(expected.index('--curve'),'--trace-final')
+    require(config == ['config',*expected],path)
     training, runs, directions, probes = [], [], [], []
     pairs = [(i,j) for i,j in product(range(n),repeat=2) if i!=j]
     prev, exposures = Counter(), Counter()

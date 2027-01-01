@@ -29,3 +29,4 @@ while true; do
     mv "$name.partial" "$name.txt"
     echo "Completed $name"
 done
+bash ../../record_trace.sh "$exe"
