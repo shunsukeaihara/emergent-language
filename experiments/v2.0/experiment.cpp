@@ -23,8 +23,65 @@ void evaluateDirect(Simulation &frozen) {
       }
   }
 }
+// Recreate the standard first messages, including matched trials so the
+// generation stream stays aligned. Only completed, nonempty words are inputs.
+void exchangeFinal(Simulation &s, int draws) {
+  Random common(s.key(3)), probe(s.key(10));
+  map<pair<int, Message>, int> words;
+  for (int k = 0; k < 160; k++)
+    for (int x = 0; x < 4; x++)
+      for (int g = 0; g < 4; g++)
+        for (int i = 0; i < s.c.n; i++) {
+          auto msg = s.speak(i, x, g, common, nullptr);
+          if (x == g)
+            continue;
+          int id = msg.back() != 2 ? -1 : 0;
+          if (msg.back() == 2 && msg.size() > 1)
+            id = words.emplace(make_pair(x, msg), int(words.size()) + 1).first->second;
+          cout << "input " << k << " " << x << " " << g << " " << i << " " << id << '\n';
+        }
+  for (auto &[key, id] : words) {
+    auto &[x, msg] = key;
+    for (int j = 0; j < s.c.n; j++) {
+      auto &m = s.agents[j];
+      array<double, 5> first{};
+      array<int, 5> end{};
+      m.start(false);
+      Z z;
+      for (int k = 0; k < draws; k++) {
+        V score;
+        // Only MAP, mean, independent and once are deterministic readers.
+        if (!k || (s.c.reader != "map" && s.c.reader != "mean" &&
+                   s.c.reader != "independent" && s.c.reader != "once"))
+          z = m.listen(x, msg, probe, score);
+        auto p = probs(m.preference(m.env(x), z));
+        for (int a = 0; a < 5; a++)
+          first[a] += p[a].x;
+        int writes = 0;
+        int y = m.act(x, z, probe, score, writes, s.c.remaining(msg.size() - 1));
+        end[y < 0 ? 4 : y]++;
+      }
+      cout << "response " << id << " " << x << " " << j << " ";
+      for (size_t t = 0; t + 1 < msg.size(); t++)
+        cout << char('a' + msg[t]);
+      for (auto p : first)
+        cout << " " << p / draws;
+      for (auto v : end)
+        cout << " " << v;
+      cout << '\n';
+    }
+  }
+  cout << setprecision(17);
+  for (int j = 0; j < s.c.n; j++) {
+    cout << "weights " << j;
+    for (double w : s.agents[j].weights)
+      cout << " " << w;
+    cout << '\n';
+  }
+  cout << setprecision(15);
+}
 void curve(Config c, const vector<int> &points, bool trace, bool counts,
-           bool direct) {
+           bool direct, int exchange) {
   Simulation train(c);
   int round = 0;
   for (int target : points) {
@@ -50,6 +107,8 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
                     trace && target == points.back() ? &cout : nullptr);
     if (direct && target == points.back())
       evaluateDirect(frozen);
+    if (exchange && target == points.back())
+      exchangeFinal(frozen, exchange);
     cout << "point " << round << " " << train.trials << " " << train.total
          << " " << train.wins << " " << train.returns << " " << train.gradSq
          << " " << train.updateSq << " " << train.returns - returns << " "
@@ -91,11 +150,17 @@ int main(int argc, char **argv) try {
   check(argc >= 9);
   Config c{argv[1],         argv[2],         argv[3],         number(argv[4]),
            number(argv[5]), number(argv[6]), number(argv[7]), number(argv[8])};
-  int arg = 9;
+  int arg = 9, exchange = 0;
   bool message = false, time = false, trace = false, counts = false,
        direct = false;
   while (arg < argc && string(argv[arg]) != "--curve") {
     string flag = argv[arg++];
+    if (flag == "--exchange-final" && !exchange) {
+      check(arg < argc);
+      exchange = number(argv[arg++]);
+      check(exchange > 0);
+      continue;
+    }
     if (flag == "--direct-final" && !direct) {
       direct = true;
       continue;
@@ -135,7 +200,7 @@ int main(int argc, char **argv) try {
       check(t > (points.empty() ? 0 : points.back()) && t <= 10000);
       points.push_back(t);
     }
-    curve(c, points, trace, counts, direct);
+    curve(c, points, trace, counts, direct, exchange);
     return 0;
   }
   Simulation s(c);
