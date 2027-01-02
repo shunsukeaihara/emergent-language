@@ -34,3 +34,17 @@ users={a:Counter([0,1]),b:Counter([0,1])}
 success={a:Counter([0,1]),b:Counter([1])}
 result=compare((2,total,users,users,success),(2,total,{a:Counter([0,0,1])},{},{}),StringIO())
 assert result['pairs']==result['wins']==result['lost_low']==1
+
+from confirm import sign_flip, primary
+from comparisons import select, contrasts
+from itertools import product
+
+assert sign_flip([0]*16)==1 and sign_flip([1]*16)==2/65536
+d={(s,3,1,0,a,b):a for s in range(1811,1827) for a in (0,1) for b in (0,1)}
+assert [r['supported'] for r in primary(d)]==[True,False,False]
+g={k:dict(done=True,low=k[-2]*k[-1],high=k[-2]*k[-1]) for k in product(
+    (1801,1802),(2,3,5,9),(1,2,3),range(4),(0,1),(0,1))}
+assert len(select(g))==19
+assert all(lo==hi==(1 if '*' in label and 'critic' in label else .5 if label.startswith(('critic','clip')) else 0) for label,s,lo,hi in contrasts(g))
+next(iter(g.values()))['done']=False
+assert select(g) is None

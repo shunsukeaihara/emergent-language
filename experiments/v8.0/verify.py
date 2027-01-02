@@ -1,7 +1,7 @@
 from status import *
 from collections import Counter
 import subprocess
-sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'v6.0'))
+sys.path.append(str(Path(__file__).resolve().parent.parent/'v6.0'))
 from audit import replay
 
 
