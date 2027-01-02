@@ -6,3 +6,4 @@
 - [実験 4　一度の指示で目標を伝えられるか](../experiments/v4.0/README.md)
 - [実験 5　環境を広げると、目標を伝える語彙がそろうか](../experiments/v5.0/README.md)
 - [実験 6　行為と発話の連合から、共通の語彙と効率的な対話はどう生まれるか](../experiments/v6.0/README.md)
+- [実験 7　自己行為の経験と発話の結合位置は、語の使い方と理解の共有にどう影響するか](../experiments/v7.0/README.md)
