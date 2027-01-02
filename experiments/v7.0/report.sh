@@ -10,3 +10,6 @@ for i in {1..16}; do
  fi
 done
 python3 paths.py
+python3 compare.py
+python3 paired_actions.py
+python3 verify.py
