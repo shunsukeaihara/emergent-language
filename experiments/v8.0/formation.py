@@ -5,12 +5,14 @@ from pathlib import Path
 import sys
 
 
-def export(root,last):
+def export(root,last,partial=False):
     records=[]
     with (root/'ledger.csv').open() as table:
         for row in csv.DictReader(table):
             if int(row['id'])>last:
                 break
+            if partial and row['state'] not in ('maintained','lost','budget','stopped'):
+                continue
             assert row['state'] in ('maintained','lost','budget','stopped')
             name=root/row['id']/(row['step']+'.spread.json')
             a=json.loads(name.read_text())
@@ -25,4 +27,4 @@ def export(root,last):
 
 
 if __name__=='__main__':
-    export(Path('raw'),int(sys.argv[1]))
+    export(Path('raw'),int(sys.argv[1]),'--partial' in sys.argv)

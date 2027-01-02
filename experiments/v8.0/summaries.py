@@ -4,13 +4,15 @@ import json
 import csv
 
 
-def export(last):
+def export(last, partial=False):
     root=Path('raw')
     summaries=[]
     categories=[]
     for i in range(1,last+1):
         base=root/str(i)
         state,t,_=status(base)
+        if partial and state not in ('maintained','lost','budget') and not (base/f'{t}.stop').exists():
+            continue
         if state in ('maintained','lost'):
             label=next(base.glob('analyze-*.txt')).stem
         else:
@@ -50,4 +52,4 @@ def export(last):
 
 
 if __name__=='__main__':
-    export(int(sys.argv[1]))
+    export(int(sys.argv[1]),'--partial' in sys.argv)
