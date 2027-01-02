@@ -79,7 +79,7 @@ def replay(line):
 def config(root, id, smoke=False):
     row = (root / "plan").read_text().splitlines()[id - 1].split()[1:]
     if smoke:
-        row[0] = "1599"
+        row[0] = "1799" if len(row) == 15 else "1599"
     return "association-v1 " + " ".join(row)
 
 

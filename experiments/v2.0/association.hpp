@@ -6,6 +6,7 @@ using X = Vec<4>;
 struct Options {
   int seed, pg, rule, reward, average, role, generator, solo, action, speech;
   double ts, ta;
+  int stage=0, aux=0, separate=0;
   Config grid() const {
     Config c{"rnn", "independent", "none", 1, 3, 1, 0, seed, 16, 128};
     c.side = 4;
@@ -14,6 +15,8 @@ struct Options {
   }
   void validate() const {
     grid().validate();
+    check(stage>=0 && stage<=3 && aux>=0 && aux<=2 && (!aux || solo)
+          && (stage!=3 || aux==1) && (separate==0 || separate==1));
     check(seed < 65536 && pg >= 0 && pg <= 2 && generator >= 1 &&
           generator <= 3 && role >= 1 && role <= 3);
     if (pg == 1)
@@ -48,6 +51,130 @@ struct Step {
 struct Net {
   Params w;
   int gen;
+  int stage = 0;
+  // Predictor uses disjoint slots unused by the association network.
+  static int pred(int k) {
+    return k < 24 ? WH + k : k < 32 ? LH + k - 24 : O + k - 32;
+  }
+  X motorInput(int x, int g) const {
+    X b = cell(H, coords(x)), f = cell(F, coords(x,g));
+    for (int j=0;j<4;j++) b[j] *= 1+f[j];
+    return b;
+  }
+  Vec<5> scores(X b) const {
+    Vec<5> a{};
+    for(int i=0;i<5;i++) {
+      a[i]=w[W+20+i];
+      for(int j=0;j<4;j++) a[i]+=w[W+4*i+j]*b[j];
+    }
+    return a;
+  }
+  template<size_t N> static array<double,N> probabilities(array<double,N> p) {
+    double m=*max_element(p.begin(),p.end()), s=0;
+    for(double &v:p) s+=(v=exp(v-m));
+    for(double &v:p) v/=s;
+    return p;
+  }
+  Vec<16> logits(X b) const {
+    Vec<16> p{};
+    for(int i=0;i<16;i++){
+      p[i]=w[pred(64+i)];
+      for(int j=0;j<4;j++) p[i]+=w[pred(4*i+j)]*b[j];
+    }
+    return p;
+  }
+  static double helmert(int i,int j) {
+    return (i<=j ? 1 : i==j+1 ? -j-1 : 0)/sqrt((j+1.)*(j+2));
+  }
+  X encode(int x,int g) const {
+    if(!stage) return cell(F,coords(x,g));
+    X b=motorInput(x,g), z{};
+    if(stage==1) return b;
+    if(stage==2){
+      auto a=scores(b);
+      for(int j=0;j<4;j++)
+        for(int i=0;i<5;i++) z[j]+=helmert(i,j)*a[i];
+    } else {
+      auto p=probabilities(logits(b));
+      for(int i=0;i<16;i++){
+        auto f=cell(F,coords(x,i));
+        for(int j=0;j<4;j++) z[j]+=p[i]*f[j];
+      }
+    }
+    return z;
+  }
+  void motorBack(Params &d,int x,int g,X db) const {
+    X e=cell(H,coords(x)),f=cell(F,coords(x,g)),de{},df{};
+    for(int j=0;j<4;j++){
+      de[j]=db[j]*(1+f[j]);
+      df[j]=db[j]*e[j];
+    }
+    back(d,H,coords(x),e,de);
+    back(d,F,coords(x,g),f,df);
+  }
+  void predictBack(Params &d,int x,int g,X b,Vec<16> dl) const {
+    X db{};
+    for(int i=0;i<16;i++){
+      d[pred(64+i)]+=dl[i];
+      for(int j=0;j<4;j++){
+        d[pred(4*i+j)]+=dl[i]*b[j];
+        db[j]+=w[pred(4*i+j)]*dl[i];
+      }
+    }
+    motorBack(d,x,g,db);
+  }
+  void encodeBack(Params &d,int x,int g,X z,X dz) const {
+    if(!stage){back(d,F,coords(x,g),z,dz);return;}
+    X b=motorInput(x,g),db{};
+    if(stage==3){
+      auto p=probabilities(logits(b));
+      Vec<16> dl{};
+      for(int i=0;i<16;i++){
+        auto f=cell(F,coords(x,i));
+        X df{};
+        for(int j=0;j<4;j++){
+          df[j]=p[i]*dz[j];
+          dl[i]+=df[j]*(f[j]-z[j]);
+        }
+        back(d,F,coords(x,i),f,df);
+      }
+      predictBack(d,x,g,b,dl);
+      return;
+    }
+    if(stage==1) db=dz;
+    else for(int i=0;i<5;i++){
+      double da=0;
+      for(int j=0;j<4;j++) da+=helmert(i,j)*dz[j];
+      d[W+20+i]+=da;
+      for(int j=0;j<4;j++){
+        d[W+4*i+j]+=da*b[j];
+        db[j]+=w[W+4*i+j]*da;
+      }
+    }
+    motorBack(d,x,g,db);
+  }
+  double auxiliary(Params &d,int mode,int x,int g,int y,X target) const {
+    double loss=0;
+    if(mode==1){
+      auto b=motorInput(x,g);
+      auto l=logits(b),p=probabilities(l);
+      double top=*max_element(l.begin(),l.end()),sum=0;
+      for(int i=0;i<16;i++){
+        sum+=exp(l[i]-top);
+        p[i]=(i==y)-p[i];
+      }
+      loss=top-l[y]+log(sum);
+      predictBack(d,x,g,b,p);
+    } else if(mode==2){
+      auto f=cell(F,coords(x,g));
+      for(int j=0;j<4;j++){
+        target[j]-=f[j];
+        loss+=.5*target[j]*target[j];
+      }
+      back(d,F,coords(x,g),f,target);
+    }
+    return loss;
+  }
   // B is the unused 4x4 energy matrix. W is still the five-action readout.
   X link(X a, bool transpose) const {
     X b{};
@@ -114,7 +241,7 @@ struct Net {
     constexpr int end = speak ? 2 : 4;
     string &seq = speak ? m : a;
     X history[17];
-    X latent = (solo || speak != reconstruct) ? cell(F, coords(start, goal))
+    X latent = solo ? cell(F,coords(start,goal)) : speak != reconstruct ? encode(start,goal)
                                               : read(m, history);
     X code = solo || reconstruct ? latent : link(latent, speak);
     bool candidate = speak && gen == 3;
@@ -236,8 +363,10 @@ struct Net {
           (*d)[B + 4 * i + j] += speak ? latent[i] * dc[j] : dc[i] * latent[j];
       dc = link(dc, !speak);
     }
-    if (solo || speak != reconstruct)
+    if (solo)
       back(*d, F, coords(start, goal), latent, dc);
+    else if(speak != reconstruct)
+      encodeBack(*d,start,goal,latent,dc);
     else
       for (int i = int(m.size()) - 1; i >= 0; i--) {
         dc = back(*d, LR, history[i], latent, dc, m[i] - '0');
@@ -276,6 +405,8 @@ void add(Params &dest, const Params &src, double scale, bool block = false) {
 }
 struct Episode {
   Params speaker{}, listener{}, localS{}, localL{}, motor{}, language{};
+  Params aux{};
+  double loss=0, motorLoss=0;
   int pairs = 0;
   double reward;
 };
@@ -287,10 +418,16 @@ struct Run {
   Stats6 stats[2]{};
   long successes = 0, completed = 0;
   double updates[6]{};
+  double groups[3][8]{}, extra=0;
   Run(Options options) : o(options) {
     Simulation sim(o.grid());
     for (int i = 0; i < 3; i++)
-      pop[i] = {sim.agents[i].weights, o.generator};
+      pop[i] = {sim.agents[i].weights, o.generator,o.stage};
+    if(o.aux==1) for(int i=0;i<3;i++){
+      Stream rng{key(3,(1L<<44)-1-i)};
+      for(int k=0;k<80;k++)
+        pop[i].w[Net::pred(k)]=k<64 ? (2*rng.uniform()-1)*sqrt(.3) : 0;
+    }
   }
   // High 16 bits select population, next two bits select purpose.
   uint64_t key(int purpose, long index) const {
@@ -341,15 +478,17 @@ struct Run {
         e->pairs++;
         int dummy = 0;
         if (solo ? o.action % 2 : o.action >= 2)
-          l.sequence<false>(start, x, m, a, dummy, nullptr, &e->motor, o.ta,
+          e->motorLoss -= l.sequence<false>(start, x, m, a, dummy, nullptr, &e->motor, o.ta,
                             true, solo);
+        if(solo && o.aux)
+          e->loss=l.auxiliary(e->aux,o.aux,start,g,x,l.cell(F,coords(start,x)));
         if (!solo) {
           completed++;
           heard[{j, start, m, x}]++;
           if (o.rule && o.role != 2)
-            l.local(e->localL, o.rule, l.cell(F, coords(start, x)), l.read(m));
+            l.local(e->localL, o.rule, l.encode(start,x), l.read(m));
           if (o.rule && o.role != 1)
-            s.local(e->localS, o.rule, s.cell(F, coords(start, x)), s.read(m));
+            s.local(e->localS, o.rule, s.encode(start,x), s.read(m));
           dummy = 0;
           if (o.speech)
             l.sequence<true>(start, x, m, a, dummy, nullptr, &e->language, o.ts,
@@ -371,7 +510,7 @@ struct Run {
   }
   void round(int round) {
     auto tasks = schedule(o.grid(), round);
-    array<array<Params, 3>, 6> delta{};
+    array<array<Params, 3>, 7> delta{};
     for (int solo = 0; solo <= o.solo; solo++) {
       vector<Episode> batch(48);
       double total[3]{};
@@ -394,6 +533,13 @@ struct Run {
           bool listener = solo || id == j;
           add(delta[solo ? 4 : 0][id], listener ? e.listener : e.speaker,
               (e.reward - b) / (60 * count), o.pg == 0);
+          if(solo){
+            auto &u=groups[!e.pairs?2:e.reward>0?0:1];
+            u[0]++;u[1]+=e.loss;u[2]+=e.loss>0;u[3]+=norm(e.aux)/9600;
+            u[4]+=e.motorLoss;u[5]+=norm(e.motor)/(o.action==3&&!o.separate?19200:9600);
+            u[6]+=norm(e.listener)*abs(e.reward-b)/960;u[7]+=e.reward;
+            add(delta[6][id],e.aux,1./9600);
+          }
           if (!e.pairs)
             continue;
           if (!solo && o.rule && (o.role == 3 || o.role == (listener ? 1 : 2)))
@@ -405,7 +551,7 @@ struct Run {
             double factor = 1. / (600 * 16 * e.pairs);
             if (o.action)
               add(delta[solo ? 5 : 2][id], e.motor,
-                  factor / (o.action == 3 ? 2 : 1));
+                  factor / (o.action == 3 && !o.separate ? 2 : 1));
             if (o.speech && !solo)
               add(delta[3][id], e.language, factor);
           }
@@ -413,6 +559,10 @@ struct Run {
       }
     }
     for (int id = 0; id < 3; id++) {
+      if(o.aux){
+        extra+=norm(delta[6][id]);
+        add(pop[id].w,delta[6][id],1);
+      }
       for (int k = 0; k < 6; k++) {
         double size = norm(delta[k][id]);
         check(isfinite(size));
@@ -420,6 +570,23 @@ struct Run {
         add(pop[id].w, delta[k][id], 1);
       }
       check(isfinite(norm(pop[id].w)));
+    }
+  }
+  void selfEval(long bank,ostream &out) {
+    for(int i=0;i<3;i++) for(int x=0;x<16;x++) for(int g=0;g<16;g++){
+      auto &net=pop[i];
+      auto b=net.motorInput(x,g);
+      out<<i<<" "<<x<<" "<<g;
+      for(double v:Net::probabilities(net.scores(b))) out<<" "<<v;
+      if(o.aux==1) for(double v:Net::probabilities(net.logits(b))) out<<" "<<v;
+      for(int k=0;k<10;k++){
+        Random rng(key(3,bank*8192+((k*16+x)*16+g)*3+i));
+        string m,a;
+        int t=0;
+        net.sequence<false>(x,g,m,a,t,&rng.actions,nullptr,1,false,true);
+        out<<" "<<a;
+      }
+      out<<"\n";
     }
   }
   void evaluate(long bank, ostream *out) {
@@ -474,6 +641,10 @@ int main6(int argc, char **argv) {
             integer("reward"),    integer("aggregate"), integer("role"),
             integer("generator"), integer("solo"),      integer("motor"),
             integer("speech"),    temp("ts"),           temp("ta")};
+  bool extended=args.count("--stage");
+  if(extended){
+    o.stage=integer("stage");o.aux=integer("aux");o.separate=integer("separate");
+  }
   o.validate();
   int start = integer("start"), end = integer("end"), bank = integer("bank");
   string prefix = get("output"), resume = get("resume");
@@ -485,6 +656,7 @@ int main6(int argc, char **argv) {
          << o.reward << " " << o.average << " " << o.role << " " << o.generator
          << " " << o.solo << " " << o.action << " " << o.speech << " " << o.ts
          << " " << o.ta;
+  if(extended) config<<" "<<o.stage<<" "<<o.aux<<" "<<o.separate;
   auto header = [&](int r) { return config.str() + " " + to_string(r); };
   Run run(o);
   if (start) {
@@ -522,6 +694,14 @@ int main6(int argc, char **argv) {
     for (double v : run.updates)
       cout << " " << v / (3 * (end - start));
     cout << "\n";
+    if(extended){
+      cout<<"aux "<<run.extra/(3*(end-start))<<"\n";
+      for(auto &u:run.groups){
+        cout<<"self";
+        for(double v:u) cout<<" "<<v;
+        cout<<"\n";
+      }
+    }
     for (auto s : run.stats)
       cout << "choices " << s.n << " " << s.stop << " " << s.saturated << " "
            << s.peak << " " << s.confidence / max(1L, s.n) << "\n";
@@ -533,6 +713,12 @@ int main6(int argc, char **argv) {
   }
   ofstream file;
   if (trace) {
+    if(extended){
+      ofstream solo(prefix+".self");
+      solo<<setprecision(17)<<header(end)<<" "<<bank<<"\n";
+      run.selfEval(bank,solo);
+      solo.close();check(solo.good());
+    }
     file.open(prefix + ".trace");
     file << setprecision(17) << header(end) << " " << bank << "\n";
   }
