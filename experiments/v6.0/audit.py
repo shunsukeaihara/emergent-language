@@ -7,15 +7,14 @@ import gzip, sys, math
 from itertools import product
 
 
-def replay(line):
+def replay(line, people=None):
     left, right = line.split(" | ")
     i, j, x, g, k, *tokens = left.split()
     i, j, x, g, k = map(int, (i, j, x, g, k))
     key = i, j, x, g, k
     assert (
-        0 <= i < 3
-        and j == (i + 1 + k % 2) % 3
-        and 0 <= k < 10
+        ((people is None and 0 <= i < 3 and j == (i + 1 + k % 2) % 3 and 0 <= k < 10)
+         or (people is not None and 0 <= i < people and 0 <= j < people and i != j and 0 <= k < 5))
         and 0 <= x < 16
         and 0 <= g < 16
     )

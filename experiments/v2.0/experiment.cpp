@@ -289,7 +289,9 @@ void curve(Config c, const vector<int> &points, bool trace, bool counts,
   cout << "end curve " << cpu() << endl;
 }
 #include "association.hpp"
+#include "stability.hpp"
 int main(int argc, char **argv) try {
+  if (argc > 1 && string(argv[1]) == "stability") return assoc::main8(argc,argv);
   if (argc > 1 && string(argv[1]) == "association") return assoc::main6(argc,argv);
   if (argc == 2 && string(argv[1]) == "test") {
     tests();

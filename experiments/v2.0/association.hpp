@@ -43,6 +43,25 @@ struct Stats6 {
   long n = 0, stop = 0, saturated = 0;
   double peak = 0, confidence = 0;
 };
+using Feature = Vec<9>;
+struct DecisionLog {
+  vector<Feature> features;
+  vector<double> weights;
+  size_t cursor = 0;
+  double entropy = 0;
+  long initial = 0, words = 0;
+};
+struct Turn {
+  int start;
+  string message, response;
+};
+struct Transcript {
+  vector<Turn> turns;
+  DecisionLog decisions[2];
+  Stats6 stats[2]{};
+  double temperature[2]{1,1};
+  bool critic = false;
+};
 struct Step {
   X state, next[3];
   Vec<5> scores, delta;
@@ -237,7 +256,8 @@ struct Net {
   template <bool speak>
   double sequence(int start, int goal, string &m, string &a, int &time,
                   Stream *rng, Params *d, double tau, bool reconstruct = false,
-                  bool solo = false, Stats6 *stats = nullptr) const {
+                  bool solo = false, Stats6 *stats = nullptr,
+                  DecisionLog *logbook = nullptr) const {
     constexpr int end = speak ? 2 : 4;
     string &seq = speak ? m : a;
     X history[17];
@@ -287,8 +307,21 @@ struct Net {
       if (rng) {
         chosen = sample(p, *rng);
         seq += char('0' + chosen);
-      } else
-        logp += raw - top - log(sum);
+      }
+      double factor = 1;
+      if (logbook) {
+        if (rng) {
+          logbook->features.push_back({h[0], h[1], h[2], h[3],
+                                       code[0], code[1], code[2], code[3], 1});
+          for (double v : p)
+            if (v > 0) logbook->entropy -= v * log(v);
+          logbook->initial += speak && !n && chosen == end;
+          logbook->words += speak && n && chosen == end;
+        } else {
+          factor = logbook->weights.at(logbook->cursor++);
+        }
+      }
+      if (!rng) logp += factor * (raw - top - log(sum));
       if (stats) {
         stats->n++;
         stats->stop += chosen == end;
@@ -298,7 +331,7 @@ struct Net {
       }
       if (d)
         for (int i = 0; i <= end; i++)
-          t.delta[i] = ((chosen == i) - p[i]) / tau;
+          t.delta[i] = ((chosen == i) - p[i]) / tau * factor;
       n++;
       if (chosen == end || time == 128 || (speak && n > 16))
         break;
@@ -436,18 +469,25 @@ struct Run {
            (uint64_t(index) << 2);
   }
   int play(Trial trial, Random rng, Episode *e, ostream *out,
-           bool solo = false) {
+           bool solo = false, Transcript *record = nullptr,
+           Net *agents = nullptr) {
     auto [i, j, x, g] = trial;
-    Net &s = pop[i], &l = pop[solo ? i : j];
+    if (!agents) agents = pop.data();
+    Net &s = agents[i], &l = agents[solo ? i : j];
+    bool backward = e && !(record && record->critic);
     int time = 0, reason = 0;
     if (solo)
       check(e);
     while (true) {
       string m, a;
+      if (record) record->turns.push_back({x, {}, {}});
       if (!solo) {
         s.sequence<true>(x, g, m, a, time, &rng.symbols,
-                         e ? &e->speaker : nullptr, e ? o.ts : 1, false, false,
-                         e ? stats : nullptr);
+                         backward ? &e->speaker : nullptr,
+                         record ? record->temperature[0] : e ? o.ts : 1, false, false,
+                         record ? record->stats + 0 : e ? stats : nullptr,
+                         record ? record->decisions + 0 : nullptr);
+        if (record) record->turns.back().message = m;
         if (out)
           *out << " " << m;
         if (m == "2")
@@ -458,8 +498,11 @@ struct Run {
         }
       }
       l.sequence<false>(x, solo ? g : 0, m, a, time, &rng.actions,
-                        e ? &e->listener : nullptr, e ? o.ta : 1, false, solo,
-                        e ? stats + 1 : nullptr);
+                        backward ? &e->listener : nullptr,
+                         record ? record->temperature[1] : e ? o.ta : 1, false, solo,
+                         record ? record->stats + 1 : e ? stats + 1 : nullptr,
+                         record ? record->decisions + 1 : nullptr);
+        if (record) record->turns.back().response = a;
       if (out)
         *out << ":" << a;
       int start = x;
@@ -484,7 +527,7 @@ struct Run {
           e->loss=l.auxiliary(e->aux,o.aux,start,g,x,l.cell(F,coords(start,x)));
         if (!solo) {
           completed++;
-          heard[{j, start, m, x}]++;
+          if (!record) heard[{j, start, m, x}]++;
           if (o.rule && o.role != 2)
             l.local(e->localL, o.rule, l.encode(start,x), l.read(m));
           if (o.rule && o.role != 1)
