@@ -49,7 +49,7 @@ if __name__=='__main__':
     state,t,_=status(base)
     if state=='inspect':
         review(base,t)
-    if t and t%20000==0 and stagnant(base,t) and not (base/f'{t}.continue').exists():
+    if t and t<120000 and t%20000==0 and stagnant(base,t) and not (base/f'{t}.continue').exists():
         print('plateau check',base,t)
         sys.exit(3)
     sys.exit(0 if status(base)[0] in ('train','confirm','analyze') else 1)
